@@ -12,6 +12,8 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     private(set) var activePanel: PanelViewController
     private var firstResponderObservation: NSKeyValueObservation?
     private lazy var fileOperations = FileOperationsUI(window: window)
+    /// Kept between searches so the last pattern comes back.
+    private lazy var findSheet = FindSheet()
 
     init(services: AppServices) {
         self.services = services
@@ -127,6 +129,8 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
             return activePanel.activeTab.location.map { $0.provider is LocalFileSystemProvider } ?? false
         case .openTerminal:
             return terminalFolder != nil
+        case .openFind:
+            return findRoot != nil
         default: return activePanel.canPerform(command)
         }
     }
@@ -158,6 +162,12 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         case .openTerminal:
             guard let folder = terminalFolder else { return false }
             openTerminal(in: folder)
+            return true
+        case .openFind:
+            guard let root = findRoot, let window else { return false }
+            findSheet.begin(in: root, on: window) { [weak self] entry in
+                self?.locate(entry)
+            }
             return true
         default:
             return activePanel.perform(command)
@@ -230,6 +240,20 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
                 services.notify(error.localizedDescription)
             }
         }
+    }
+
+    // MARK: - Find
+
+    /// The active folder; in an expansion, the folder of the row under the cursor.
+    private var findRoot: ResourceRef? {
+        activePanel.activeTab.location ?? activePanel.fileList.currentEntry?.container
+    }
+
+    /// A chosen Find result: a new tab in its folder with the cursor on it.
+    private func locate(_ entry: ListingEntry) {
+        let panel = activePanel
+        panel.openTab(location: entry.container, select: entry.resource)
+        panel.fileList.focus()
     }
 
     // MARK: - Terminal

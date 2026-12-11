@@ -101,6 +101,37 @@ final class KeyDispatcher {
         return true
     }
 
+    /// Keys typed in any other window (the Find sheet, an alert, a prompt) belong to that window.
+    /// A bound key would still reach its command through the menu bar's shortcut there (AppKit
+    /// matches menu shortcuts for sheets without asking `CommandMenu`), so Left would go to the
+    /// parent folder and Cmd+C copy files. Such a key skips the menu bar: the window's own
+    /// controls get it (buttons' Return/Esc), then its focused view. Returns true when delivered.
+    func deliverToOtherWindow(_ event: NSEvent) -> Bool {
+        guard let window = event.window, window !== mainWindow,
+              let chord = KeyEventTranslator.chord(for: event), keymap.command(for: chord) != nil else { return false }
+        if window.performKeyEquivalent(with: event) { return true }
+        // Text editing shortcuts normally arrive through the Edit menu.
+        if let action = Self.editingAction(for: chord) {
+            NSApp.sendAction(action, to: nil, from: nil)
+            return true
+        }
+        window.sendEvent(event)
+        return true
+    }
+
+    private static func editingAction(for chord: KeyChord) -> Selector? {
+        guard case .character(let character) = chord.key else { return nil }
+        switch (chord.modifiers, character.lowercased()) {
+        case ([.command], "a"): return #selector(NSText.selectAll(_:))
+        case ([.command], "c"): return #selector(NSText.copy(_:))
+        case ([.command], "x"): return #selector(NSText.cut(_:))
+        case ([.command], "v"): return #selector(NSText.paste(_:))
+        case ([.command], "z"): return Selector(("undo:"))
+        case ([.command, .shift], "z"): return Selector(("redo:"))
+        default: return nil
+        }
+    }
+
     static func isEditingText(in window: NSWindow) -> Bool {
         guard let textView = window.firstResponder as? NSTextView else { return false }
         return textView.isEditable

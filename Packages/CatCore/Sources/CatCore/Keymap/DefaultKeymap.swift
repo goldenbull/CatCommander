@@ -55,7 +55,7 @@ public enum DefaultKeymap {
         .createDirectory: ["F7"],
         .previewFile: ["F3"],
         .editFile: ["F4"],
-        .openFind: ["Opt+F7"],
+        .openFind: ["Opt+F7", "Cmd+F"],
         .openBatchRename: ["Cmd+M"],
         .openTerminal: ["Cmd+G"],
         .copyFilesToClipboard: ["Cmd+C"],

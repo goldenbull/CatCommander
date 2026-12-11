@@ -8,7 +8,8 @@ final class CatApplication: NSApplication {
     var keyDispatcher: KeyDispatcher?
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, let keyDispatcher, keyDispatcher.handle(event) {
+        if event.type == .keyDown, let keyDispatcher,
+           keyDispatcher.handle(event) || keyDispatcher.deliverToOtherWindow(event) {
             return
         }
         super.sendEvent(event)

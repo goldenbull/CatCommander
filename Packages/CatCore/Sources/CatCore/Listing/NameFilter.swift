@@ -67,7 +67,7 @@ public struct NameFilter: Sendable, Hashable {
 }
 
 /// NSRegularExpression is immutable and documented as safe to use from any thread.
-private struct SendableRegex: @unchecked Sendable {
+struct SendableRegex: @unchecked Sendable {
     let value: NSRegularExpression
     init(_ value: NSRegularExpression) { self.value = value }
 }
