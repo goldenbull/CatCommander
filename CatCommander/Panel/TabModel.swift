@@ -107,7 +107,10 @@ final class TabModel {
     @discardableResult
     func navigate(toAddress address: String, history mode: HistoryMode = .visit) async -> Bool {
         do {
-            let resolved = try await services.registry.resolve(address: address)
+            let registry = services.registry
+            guard let resolved = try await services.retryingWithPassword(for: VirtualPath.lastComponent(address), { password in
+                try await registry.resolve(address: address, password: password)
+            }) else { return false }
             await navigate(to: resolved.location, select: resolved.select, history: mode)
             return true
         } catch {

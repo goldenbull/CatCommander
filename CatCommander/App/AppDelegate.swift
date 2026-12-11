@@ -1,4 +1,6 @@
 import AppKit
+import CatArchive7z
+import CatArchiveZip
 import CatCore
 
 /// Composition root: creates the shared services and wires config → keymap → menus/dispatcher.
@@ -14,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.app.info("CatCommander starting, config at \(self.configManager.location.configFile.path, privacy: .public)")
         router.appHandler = self
+        // Container formats, registered at compile time (decision H).
+        services.registry.register(ZipPlugin())
+        services.registry.register(SevenZipPlugin())
         (NSApp as? CatApplication)?.keyDispatcher = keyDispatcher
         // Ctrl+Tab would otherwise cycle native window tabs.
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -23,6 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
         router.windowHandler = controller
         keyDispatcher.mainWindow = controller.window
         services.notify = { [weak controller] message in controller?.showNotice(message) }
+        services.askPassword = { [weak controller] name, wrong in
+            await PasswordPrompt.ask(for: name, wrongPassword: wrong, in: controller?.window)
+        }
 
         // Loads config.yaml and applies it (keymap, menus, quick access) through onChange.
         configManager.onChange = { [weak self] config in self?.apply(config) }

@@ -340,7 +340,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     private func enter(_ entry: ListingEntry) {
         Task {
             do {
-                if let target = try await services.registry.enterTarget(for: entry.item, in: entry.resource.provider) {
+                let registry = services.registry
+                guard let result = try await services.retryingWithPassword(for: entry.item.name, { password in
+                    try await registry.enterTarget(for: entry.item, in: entry.resource.provider, password: password)
+                }) else { return }
+                if let target = result {
                     await tab?.navigate(to: target)
                 } else {
                     services.notify("\(entry.item.name) cannot be opened as a folder")
@@ -359,9 +363,14 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         if let url = entry.resource.localURL {
             NSWorkspace.shared.open(url)
         } else if let provider = entry.resource.provider as? any ExtractingProvider {
+            // Archive entries open from a temporary copy; encrypted ones ask for the password.
             Task {
                 do {
-                    NSWorkspace.shared.open(try await provider.extractToTemporaryFile(entry.item.path))
+                    guard let file = try await services.retryingWithPassword(for: entry.item.name, { password in
+                        if let password, let archive = provider as? ArchiveFileSystemProvider { archive.currentPassword = password }
+                        return try await provider.extractToTemporaryFile(entry.item.path)
+                    }) else { return }
+                    NSWorkspace.shared.open(file)
                 } catch {
                     services.notify("Cannot extract \(entry.item.name): \(error.localizedDescription)")
                 }

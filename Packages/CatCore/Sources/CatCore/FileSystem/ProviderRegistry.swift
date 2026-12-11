@@ -1,12 +1,15 @@
 import Foundation
 
-/// Something that can present a local file as a browsable namespace (an archive, later a
-/// Mach-O binary, ...). Implemented by the container-plugin layer.
+/// Something that can present a file as a browsable namespace (an archive, later a Mach-O
+/// binary, ...). `ArchiveContainerOpener` adapts format plugins to this.
 public protocol ContainerOpener: Sendable {
-    /// Cheap check (extension and/or header bytes) whether `file` is one of ours.
+    /// Cheap name-only check, used for entries inside other containers (no local file yet).
+    func handles(fileName: String) -> Bool
+    /// Name plus header check on a real file.
     func canOpen(_ file: URL) -> Bool
-    /// Opens `file`; throws `FileSystemError.passwordRequired` when a password is needed.
-    func open(_ file: URL, password: String?) async throws -> any FileSystemProvider
+    /// Opens `file`, which is the local copy of `backing`. Throws `FileSystemError.passwordRequired`
+    /// when a password is needed.
+    func open(_ file: URL, backing: ResourceRef, password: String?) async throws -> any FileSystemProvider
 }
 
 /// A typed address resolved to a location, plus the item to select when the address named a file.
@@ -25,6 +28,8 @@ public final class ProviderRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var openers: [any ContainerOpener] = []
     private var containerCache: [String: (modified: Date?, provider: any FileSystemProvider)] = [:]
+    /// Session-only password cache, keyed by container address (later: the keychain).
+    private var passwords: [String: String] = [:]
 
     public init(local: LocalFileSystemProvider = .shared) {
         self.local = local
@@ -34,19 +39,25 @@ public final class ProviderRegistry: @unchecked Sendable {
         lock.withLock { openers.append(opener) }
     }
 
+    public func register(_ plugin: any ContainerFormatPlugin) {
+        register(ArchiveContainerOpener(plugin))
+    }
+
     public var homeDirectory: ResourceRef {
         ResourceRef(local, FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
             .trimmingSuffix("/"))
     }
 
-    /// Whether a local file would be entered as a container (archive) rather than opened.
+    /// Whether a file would be entered as a container (archive) rather than opened.
     public func isContainer(_ item: FileItem, in provider: any FileSystemProvider) -> Bool {
-        guard !item.isDirectoryLike, let url = provider.localURL(for: item.path) else { return false }
-        return opener(for: url) != nil
+        guard !item.isDirectoryLike, item.kind != .package else { return false }
+        if let url = provider.localURL(for: item.path) { return opener(for: url) != nil }
+        return provider is any ExtractingProvider && opener(forName: item.name) != nil
     }
 
     /// The location reached by entering `item` (TC's Ctrl+PgDn): a package's contents, a
-    /// container's root, or nil when the item cannot be entered.
+    /// container's root, or nil when the item cannot be entered. Containers inside containers
+    /// are extracted to a temporary file first.
     public func enterTarget(
         for item: FileItem,
         in provider: any FileSystemProvider,
@@ -55,24 +66,37 @@ public final class ProviderRegistry: @unchecked Sendable {
         if item.isDirectoryLike || item.kind == .package {
             return ResourceRef(provider, item.path)
         }
-        guard let url = provider.localURL(for: item.path), let opener = opener(for: url) else { return nil }
-        let container = try await openContainer(url, with: opener, password: password)
+        guard let container = try await openContainer(ResourceRef(provider, item.path), password: password) else { return nil }
         return ResourceRef(container, VirtualPath.root)
+    }
+
+    /// Remembers a password for a container address for the rest of the session.
+    public func rememberPassword(_ password: String, for address: String) {
+        lock.withLock { passwords[address] = password }
+    }
+
+    public func rememberedPassword(for address: String) -> String? {
+        lock.withLock { passwords[address] }
     }
 
     /// Resolves `~`, relative components, plain local paths (a file resolves to its directory with
     /// the file selected) and `container!/inner` addresses.
     public func resolve(address rawAddress: String, password: String? = nil) async throws -> ResolvedAddress {
-        let address = Self.expandTilde(rawAddress.trimmingCharacters(in: .whitespacesAndNewlines))
+        var address = Self.expandTilde(rawAddress.trimmingCharacters(in: .whitespacesAndNewlines))
         guard address.hasPrefix("/") else { throw FileSystemError.notFound(rawAddress) }
+        if address.hasSuffix("!") { address += "/" }
 
-        if let marker = address.range(of: "!/") ?? (address.hasSuffix("!") ? address.range(of: "!", options: .backwards) : nil) {
-            let filePath = VirtualPath.normalize(String(address[..<marker.lowerBound]))
-            let inner = VirtualPath.normalize(String(address[marker.upperBound...]))
-            let url = URL(filePath: filePath)
-            guard let opener = opener(for: url) else { throw FileSystemError.unsupported("Not a supported container: \(filePath)") }
-            let container = try await openContainer(url, with: opener, password: password)
-            return try await resolveInside(container, path: inner)
+        // `outer.zip!/dir/inner.7z!/path`: open each container in turn.
+        let parts = address.components(separatedBy: "!/")
+        if parts.count > 1 {
+            var current = ResourceRef(local, VirtualPath.normalize(parts[0]))
+            for part in parts.dropFirst() {
+                guard let container = try await openContainer(current, password: password) else {
+                    throw FileSystemError.unsupported("Not a supported container: \(current.externalAddress)")
+                }
+                current = ResourceRef(container, VirtualPath.normalize("/" + part))
+            }
+            return try await resolveInside(current.provider, path: current.path)
         }
 
         let path = VirtualPath.normalize(address)
@@ -102,18 +126,42 @@ public final class ProviderRegistry: @unchecked Sendable {
         return candidates.first { $0.canOpen(url) }
     }
 
-    private func openContainer(
-        _ url: URL,
-        with opener: any ContainerOpener,
-        password: String?
-    ) async throws -> any FileSystemProvider {
-        let key = url.path(percentEncoded: false)
-        let modified = (try? FileManager.default.attributesOfItem(atPath: key))?[.modificationDate] as? Date
+    private func opener(forName name: String) -> (any ContainerOpener)? {
+        let candidates = lock.withLock { openers }
+        return candidates.first { $0.handles(fileName: name) }
+    }
+
+    /// Opens (or reuses) the container stored at `file`; nil when no plugin handles it.
+    /// Uses the session's remembered password when none is given, and remembers one that works.
+    private func openContainer(_ file: ResourceRef, password: String?) async throws -> (any FileSystemProvider)? {
+        let key = file.externalAddress
+        let localURL = file.localURL
+        let modified = localURL.flatMap {
+            (try? FileManager.default.attributesOfItem(atPath: $0.path(percentEncoded: false)))?[.modificationDate] as? Date
+        }
         if let cached = lock.withLock({ containerCache[key] }), cached.modified == modified {
             return cached.provider
         }
-        let provider = try await opener.open(url, password: password)
-        lock.withLock { containerCache[key] = (modified, provider) }
+
+        let format: any ContainerOpener
+        let url: URL
+        if let localURL {
+            guard let match = opener(for: localURL) else { return nil }
+            format = match
+            url = localURL
+        } else if let extracting = file.provider as? any ExtractingProvider, let match = opener(forName: file.name) {
+            format = match
+            url = try await extracting.extractToTemporaryFile(file.path)
+        } else {
+            return nil
+        }
+
+        let effectivePassword = password ?? rememberedPassword(for: key)
+        let provider = try await format.open(url, backing: file, password: effectivePassword)
+        lock.withLock {
+            containerCache[key] = (modified, provider)
+            if let password { passwords[key] = password }
+        }
         return provider
     }
 

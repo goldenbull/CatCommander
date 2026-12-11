@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		CC0000000000000000000101 /* CatCore in Frameworks */ = {isa = PBXBuildFile; productRef = CC0000000000000000000102 /* CatCore */; };
+		CC0000000000000000000104 /* CatArchiveZip in Frameworks */ = {isa = PBXBuildFile; productRef = CC0000000000000000000105 /* CatArchiveZip */; };
+		CC0000000000000000000106 /* CatArchive7z in Frameworks */ = {isa = PBXBuildFile; productRef = CC0000000000000000000107 /* CatArchive7z */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,6 +30,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				CC0000000000000000000101 /* CatCore in Frameworks */,
+				CC0000000000000000000104 /* CatArchiveZip in Frameworks */,
+				CC0000000000000000000106 /* CatArchive7z in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -71,6 +75,8 @@
 			name = CatCommander;
 			packageProductDependencies = (
 				CC0000000000000000000102 /* CatCore */,
+				CC0000000000000000000105 /* CatArchiveZip */,
+				CC0000000000000000000107 /* CatArchive7z */,
 			);
 			productName = CatCommander;
 			productReference = CC0000000000000000000004 /* CatCommander.app */;
@@ -265,6 +271,14 @@
 		CC0000000000000000000102 /* CatCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = CatCore;
+		};
+		CC0000000000000000000105 /* CatArchiveZip */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CatArchiveZip;
+		};
+		CC0000000000000000000107 /* CatArchive7z */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CatArchive7z;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
