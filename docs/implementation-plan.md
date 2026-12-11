@@ -83,7 +83,8 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | delete（移到废纸篓） | `F8`, `Delete`, `Backspace`, `Cmd+Backspace` | ✅ |
 | deletePermanently（立即删除） | `Shift+F8`, `Shift+Delete`, `Shift+Backspace`, `Cmd+Opt+Backspace` | ✅ |
 | previewFile（用系统"预览" App 打开）/ editFile（用默认程序打开） | `F3` / `F4` | ✅ |
-| openFind / openTerminal … | `Alt+F7` / `Cmd+G` … | 只有菜单项，后续实现 |
+| openTerminal（在当前面板的目录打开终端；`terminal:` 可以改用 iTerm 等） | `Cmd+G` | ✅ |
+| openFind … | `Alt+F7` … | 只有菜单项，后续实现 |
 
 **快速过滤**：面板有三种模式。
 - **浏览模式**：列表有键盘焦点。
@@ -365,7 +366,7 @@ M1 和 M2 互不依赖，可以并行开发。M3 以后按顺序做。
 
 ## 5. 本轮不做的（留到以后）
 
-~~文件操作（复制/移动/删除/重命名/新建目录）、快速过滤、F3 预览、F4 编辑~~（已完成）、查找、打开终端、会话恢复（下次启动时还原 tab）、SFTP、批量重命名、拖放、剪贴板。命令都会先定义好，菜单里显示为不可用。
+~~文件操作（复制/移动/删除/重命名/新建目录）、快速过滤、F3 预览、F4 编辑、打开终端~~（已完成）、查找、会话恢复（下次启动时还原 tab）、SFTP、批量重命名、拖放、剪贴板。命令都会先定义好，菜单里显示为不可用。
 
 ## 6. 其他已定事项
 

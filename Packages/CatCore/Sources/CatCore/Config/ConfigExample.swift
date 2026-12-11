@@ -24,12 +24,17 @@ public enum ConfigExample {
         }
         lines += [
             "",
-            "# Folders in each panel's quick-access bar (mounted volumes are always added).",
-            "# Omit to use the defaults: Home, Desktop, Documents, Downloads, Applications, /.",
+            "# Folders in the window's quick-access bar and the Favorites menu (mounted volumes are",
+            "# always added). Omit to use the defaults: Home, Desktop, Documents, Downloads,",
+            "# Applications, /, Network.",
             "# quickAccess:",
             "#   - { name: Home, path: ~ }",
             "#   - { name: Projects, path: ~/src }",
             "#   - /tmp",
+            "",
+            "# The terminal \"Open Terminal Here\" opens: an app name, bundle identifier or path.",
+            "# Omit to use Terminal.",
+            "# terminal: iTerm",
             "",
         ]
         return lines.joined(separator: "\n")

@@ -32,6 +32,9 @@ public struct AppConfig: Sendable {
     public var systemInterception = true
     /// nil = default quick-access folders.
     public var quickAccess: [QuickAccessItem]?
+    /// The app "Open Terminal Here" (Cmd+G) uses: a name ("iTerm"), a bundle identifier
+    /// ("com.mitchellh.ghostty") or a path to the .app. nil = Terminal.
+    public var terminal: String?
     public var issues: [ConfigIssue] = []
 
     public init() {}
@@ -68,6 +71,8 @@ public struct AppConfig: Sendable {
             switch keyNode.string {
             case "shortcuts": config.readShortcuts(value)
             case "quickAccess": config.readQuickAccess(value)
+            case "terminal":
+                if let name = value.string, !name.isEmpty { config.terminal = name } else { config.issue(value, "terminal must be an app name, bundle identifier or path") }
             default:
                 config.issue(keyNode, "unknown setting \"\(keyNode.string ?? "?")\"")
             }

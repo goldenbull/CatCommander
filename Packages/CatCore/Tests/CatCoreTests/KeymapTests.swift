@@ -76,6 +76,7 @@ struct AppConfigTests {
         quickAccess:
           - { name: Projects, path: ~/src }
           - /tmp
+        terminal: iTerm
         """)
         #expect(config.issues.isEmpty, "\(config.issues)")
         #expect(config.systemInterception == false)
@@ -85,6 +86,7 @@ struct AppConfigTests {
         #expect(keymap.chords(for: .openTerminal).isEmpty)
         #expect(keymap.chords(for: .expandCurrentFolder).isEmpty)
         #expect(config.quickAccess == [QuickAccessItem(name: "Projects", path: "~/src"), QuickAccessItem(name: "tmp", path: "/tmp")])
+        #expect(config.terminal == "iTerm")
     }
 
     @Test func badEntriesBecomeIssuesWithLineNumbers() throws {

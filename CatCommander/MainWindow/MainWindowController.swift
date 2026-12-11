@@ -125,6 +125,8 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
             return !entries.isEmpty && entries.allSatisfy(Self.isLocal)
         case .createDirectory:
             return activePanel.activeTab.location.map { $0.provider is LocalFileSystemProvider } ?? false
+        case .openTerminal:
+            return terminalFolder != nil
         default: return activePanel.canPerform(command)
         }
     }
@@ -152,6 +154,10 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         case .createDirectory:
             guard canPerform(command) else { return false }
             createDirectory()
+            return true
+        case .openTerminal:
+            guard let folder = terminalFolder else { return false }
+            openTerminal(in: folder)
             return true
         default:
             return activePanel.perform(command)
@@ -224,6 +230,51 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
                 services.notify(error.localizedDescription)
             }
         }
+    }
+
+    // MARK: - Terminal
+
+    /// The active panel's folder; in an expansion, the folder of the row under the cursor.
+    /// Archives have no folder on disk to open a shell in.
+    private var terminalFolder: URL? {
+        let panel = activePanel
+        if let location = panel.activeTab.location { return location.localURL }
+        return panel.fileList.currentEntry?.container.localURL
+    }
+
+    /// Cmd+G: a new terminal window in `folder`. Handing a folder to a terminal app opens a shell
+    /// there (Terminal, iTerm, Ghostty, ... all do this).
+    private func openTerminal(in folder: URL) {
+        let setting = services.terminalApp
+        guard let app = Self.terminalApplication(setting) else {
+            services.notify("Terminal app \"\(setting ?? "Terminal")\" was not found")
+            return
+        }
+        Task {
+            do {
+                _ = try await NSWorkspace.shared.open([folder], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+            } catch {
+                services.notify("Cannot open \(app.deletingPathExtension().lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// `terminal:` as a path, a bundle identifier or an app name; nil setting = Terminal.
+    static func terminalApplication(_ setting: String?) -> URL? {
+        let workspace = NSWorkspace.shared
+        guard let setting, !setting.isEmpty else {
+            return workspace.urlForApplication(withBundleIdentifier: "com.apple.Terminal")
+        }
+        let expanded = (setting as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") {
+            return FileManager.default.fileExists(atPath: expanded) ? URL(filePath: expanded) : nil
+        }
+        if let byID = workspace.urlForApplication(withBundleIdentifier: setting) { return byID }
+        let name = setting.hasSuffix(".app") ? setting : setting + ".app"
+        let folders = ["/Applications", "/Applications/Utilities", "/System/Applications/Utilities", "/System/Applications",
+                       NSHomeDirectory() + "/Applications"]
+        return folders.lazy.map { URL(filePath: $0).appending(path: name) }
+            .first { FileManager.default.fileExists(atPath: $0.path(percentEncoded: false)) }
     }
 
     // MARK: - Toolbar

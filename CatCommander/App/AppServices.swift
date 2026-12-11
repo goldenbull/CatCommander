@@ -11,6 +11,8 @@ final class AppServices {
     private let favoritesFile = ConfigLocation.resolve().directory.appending(path: "favorites.json")
     let router: CommandRouter
     private(set) var keymap = Keymap()
+    /// `terminal:` from config.yaml; nil = Terminal.
+    private(set) var terminalApp: String?
     /// Shows a non-blocking message in the main window.
     var notify: (String) -> Void = { _ in }
     /// Asks the user for a password (name of the encrypted item, whether the last one was wrong).
@@ -50,6 +52,7 @@ final class AppServices {
     func apply(_ config: AppConfig) {
         keymap = config.keymap
         quickAccess.configuredItems = config.quickAccess
+        terminalApp = config.terminal
     }
 
     /// Runs `attempt`, prompting for a password whenever it reports one is needed or wrong.
