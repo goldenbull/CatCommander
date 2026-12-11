@@ -11,6 +11,7 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     private let content: MainContentViewController
     private(set) var activePanel: PanelViewController
     private var firstResponderObservation: NSKeyValueObservation?
+    private lazy var fileOperations = FileOperationsUI(window: window)
 
     init(services: AppServices) {
         self.services = services
@@ -98,6 +99,10 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         panel.focusFileList()
     }
 
+    func panelDidModifyFiles(_ panel: PanelViewController) {
+        (panel === leftPanel ? rightPanel : leftPanel).refreshActiveTab()
+    }
+
     // MARK: - CommandHandler
 
     func canPerform(_ command: Command) -> Bool {
@@ -107,6 +112,15 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
             return activePanel === rightPanel && activePanel.fileList.currentEntry?.item.isDirectoryLike == true
         case .openCurrentFolderInRightPanel:
             return activePanel === leftPanel && activePanel.fileList.currentEntry?.item.isDirectoryLike == true
+        case .copy:
+            // Local items, or archive entries (extracted on the way).
+            let entries = activePanel.fileList.targetEntries
+            return !entries.isEmpty && entries.allSatisfy { Self.isLocal($0) || $0.resource.provider is any ExtractingProvider }
+        case .move, .delete, .deletePermanently:
+            let entries = activePanel.fileList.targetEntries
+            return !entries.isEmpty && entries.allSatisfy(Self.isLocal)
+        case .createDirectory:
+            return activePanel.activeTab.location.map { $0.provider is LocalFileSystemProvider } ?? false
         default: return activePanel.canPerform(command)
         }
     }
@@ -123,8 +137,88 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
             guard canPerform(command), let entry = activePanel.fileList.currentEntry else { return false }
             inactivePanel.openTab(location: entry.resource)
             return true
+        case .copy, .move:
+            guard canPerform(command) else { return false }
+            transfer(command == .copy ? .copy : .move)
+            return true
+        case .delete, .deletePermanently:
+            guard canPerform(command) else { return false }
+            delete(permanently: command == .deletePermanently)
+            return true
+        case .createDirectory:
+            guard canPerform(command) else { return false }
+            createDirectory()
+            return true
         default:
             return activePanel.perform(command)
+        }
+    }
+
+    // MARK: - File operations
+
+    private static func isLocal(_ entry: ListingEntry) -> Bool {
+        entry.resource.provider is LocalFileSystemProvider
+    }
+
+    /// F5/F6: marked items (or the cursor's) into the other panel's folder, or wherever the
+    /// dialog says.
+    private func transfer(_ kind: TransferKind) {
+        let source = activePanel, other = inactivePanel
+        let entries = source.fileList.targetEntries
+        var suggested = other.activeTab.location.flatMap { $0.provider is LocalFileSystemProvider ? $0.path : nil } ?? ""
+        if !suggested.isEmpty, !suggested.hasSuffix("/") { suggested += "/" }
+        Task {
+            guard let typed = await fileOperations.askTarget(kind: kind, sources: entries, suggested: suggested) else { return }
+            do {
+                let target = try TransferTarget.resolve(typed: typed, sourceCount: entries.count)
+                let transfer = FileTransfer(kind: kind, sources: entries.map(\.resource), target: target)
+                try transfer.validate()
+                let result = try await fileOperations.run(transfer)
+                // TC: what arrived is unmarked; what was skipped stays marked for another try.
+                source.fileList.unmark(result.completed)
+                if result.cancelled {
+                    services.notify("\(kind.verb) cancelled")
+                } else if result.skipped > 0 {
+                    services.notify("\(result.skipped) item\(result.skipped == 1 ? "" : "s") skipped")
+                }
+            } catch {
+                services.notify(error.localizedDescription)
+            }
+            source.refreshActiveTab()
+            other.refreshActiveTab()
+        }
+    }
+
+    /// F8: to the Trash; Shift+F8: deleted for good. Both ask first.
+    private func delete(permanently: Bool) {
+        let panel = activePanel, other = inactivePanel
+        let entries = panel.fileList.targetEntries
+        Task {
+            guard await fileOperations.confirmDelete(entries, permanently: permanently) else { return }
+            let next = panel.fileList.cursorAfterRemoving(Set(entries.map(\.resource)))
+            do {
+                try await LocalFileActions.delete(entries.compactMap(\.resource.localURL), permanently: permanently)
+            } catch {
+                services.notify(error.localizedDescription)
+            }
+            panel.refreshActiveTab(select: next)
+            other.refreshActiveTab()
+        }
+    }
+
+    /// F7: new folder in the active panel's folder; the cursor lands on it.
+    private func createDirectory() {
+        let panel = activePanel, other = inactivePanel
+        guard let location = panel.activeTab.location, let directory = location.localURL else { return }
+        Task {
+            guard let name = await fileOperations.askFolderName(in: location.name.isEmpty ? location.path : location.name) else { return }
+            do {
+                let created = try LocalFileActions.createDirectory(named: name, in: directory)
+                panel.refreshActiveTab(select: ResourceRef(location.provider, VirtualPath.join(location.path, created.lastPathComponent)))
+                other.refreshActiveTab()
+            } catch {
+                services.notify(error.localizedDescription)
+            }
         }
     }
 
@@ -146,6 +240,7 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         case .move: "arrow.right.doc.on.clipboard"
         case .rename: "pencil"
         case .delete: "trash"
+        case .deletePermanently: "trash.slash"
         case .createDirectory: "folder.badge.plus"
         case .openFind: "magnifyingglass"
         case .openBatchRename: "character.cursor.ibeam"

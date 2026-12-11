@@ -57,6 +57,7 @@ public enum Command: String, CaseIterable, Sendable, Codable {
     case move
     case rename
     case delete
+    case deletePermanently
     case createDirectory
     case previewFile
     case editFile
@@ -118,9 +119,10 @@ public enum Command: String, CaseIterable, Sendable, Codable {
         case .copy: "Copy…"
         case .move: "Move…"
         case .rename: "Rename"
-        case .delete: "Delete…"
+        case .delete: "Move to Trash…"
+        case .deletePermanently: "Delete Immediately…"
         case .createDirectory: "New Folder…"
-        case .previewFile: "Quick Look"
+        case .previewFile: "Open in Preview"
         case .editFile: "Edit"
         case .openFind: "Find…"
         case .openBatchRename: "Batch Rename…"

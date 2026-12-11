@@ -39,14 +39,14 @@ struct ExpandedListingTests {
         ])
     }
 
-    @Test func depthFirstWithFoldersFirstAndRelativeDirectories() async throws {
+    @Test func filesOnlyDepthFirstWithRelativeDirectories() async throws {
         let provider = sampleProvider()
         let listing = ExpandedListing(roots: [ResourceRef(provider, "/root")], batchSize: 2)
         let entries = try await listing.entries(includeHidden: false).collect()
 
         #expect(entries.map(\.item.path) == [
-            "/root/a", "/root/b", "/root/z.txt",
-            "/root/a/deep", "/root/a/1.txt",
+            "/root/z.txt",
+            "/root/a/1.txt",
             "/root/a/deep/x",
             "/root/b/2.txt",
         ])

@@ -124,3 +124,13 @@ struct AppConfigTests {
         }
     }
 }
+
+struct DefaultKeymapTests {
+    /// The Mac "delete" key (Backspace here) deletes, as in Finder; Left alone goes up.
+    @Test func backspaceDeletesInsteadOfGoingUp() {
+        let keymap = Keymap()
+        #expect(keymap.command(for: KeyChord(.backspace)) == .delete)
+        #expect(keymap.command(for: KeyChord(.backspace, .shift)) == .deletePermanently)
+        #expect(keymap.command(for: KeyChord(.left)) == .goBackToParentFolder)
+    }
+}

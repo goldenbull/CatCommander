@@ -19,7 +19,7 @@ enum MenuBuilder {
         mainMenu.addItem(submenuItem(builder.commandMenu("File", [
             [.goIntoCurrentFolder, .openWithDefaultApp, .enterItem, .revealInFinder],
             [.newTab, .closeTab],
-            [.copy, .move, .rename, .delete, .createDirectory],
+            [.copy, .move, .rename, .delete, .deletePermanently, .createDirectory],
             [.copyFilesToClipboard, .cutFilesToClipboard, .pasteFiles, .pasteFilesAsMove],
             [.previewFile, .editFile, .openFind, .openBatchRename, .openTerminal],
         ])))

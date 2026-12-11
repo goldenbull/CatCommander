@@ -127,6 +127,8 @@ final class FileCellView: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func configure(text: String, image: NSImage?, marked: Bool, hidden: Bool, tooltip: String? = nil) {
+        icon.image = image
+        guard !isEditingName else { return }
         label.stringValue = text
         label.toolTip = tooltip
         icon.image = image
@@ -139,7 +141,35 @@ final class FileCellView: NSTableCellView {
         didSet { applyColors() }
     }
 
+    var isEditingName: Bool { label.isEditable }
+
+    /// Inline rename: the label becomes an editable field holding the full name.
+    func beginEditing(name: String, delegate: NSTextFieldDelegate) {
+        label.stringValue = name
+        label.isEditable = true
+        label.isSelectable = true
+        label.drawsBackground = true
+        label.backgroundColor = .textBackgroundColor
+        label.lineBreakMode = .byClipping
+        label.delegate = delegate
+        applyColors()
+    }
+
+    func endEditing() {
+        label.delegate = nil
+        label.isEditable = false
+        label.isSelectable = false
+        label.drawsBackground = false
+        label.lineBreakMode = .byTruncatingMiddle
+        applyColors()
+    }
+
     private func applyColors() {
+        if isEditingName {
+            label.textColor = .textColor
+            label.alphaValue = 1
+            return
+        }
         let onCursor = backgroundStyle == .emphasized
         if isMarked {
             label.textColor = onCursor ? .systemYellow : .systemRed

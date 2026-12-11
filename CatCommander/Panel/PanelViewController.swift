@@ -10,6 +10,8 @@ protocol PanelHost: AnyObject {
     /// The user acted on this panel through a control that doesn't take focus (quick-access
     /// buttons, tab headers): make it the active panel and focus its list.
     func panelRequestsActivation(_ panel: PanelViewController)
+    /// Files changed through this panel: the other panel may show the same folder.
+    func panelDidModifyFiles(_ panel: PanelViewController)
 }
 
 /// One side of the dual-panel window: quick-access bar, tab bar, path bar, file list, status bar.
@@ -263,6 +265,15 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
 
     func fileListStateDidChange() {
         updateStatus()
+    }
+
+    func fileListDidModifyFiles() {
+        host?.panelDidModifyFiles(self)
+    }
+
+    /// Re-reads the active tab after a file operation; `select` moves the cursor.
+    func refreshActiveTab(select: ResourceRef? = nil) {
+        Task { await activeTab.refresh(select: select) }
     }
 
     private func updateStatus() {

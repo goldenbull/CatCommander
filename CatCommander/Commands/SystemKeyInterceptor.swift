@@ -164,7 +164,7 @@ final class SystemKeyInterceptor {
             Log.shortcuts.debug("Tap \(chord.description, privacy: .public) → \(command.rawValue, privacy: .public)")
             let router = dispatcher.router
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { _ = router.perform(command) }
+                MainActor.assumeIsolated { _ = router.perform(command, chord: chord) }
             }
             return true
         case .keyUp:

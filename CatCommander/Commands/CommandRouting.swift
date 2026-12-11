@@ -23,12 +23,20 @@ final class CommandRouter: NSObject, NSMenuItemValidation, NSToolbarItemValidati
     weak var appHandler: CommandHandler?
     weak var windowHandler: CommandHandler?
 
+    /// The key that triggered the command being performed (nil for menus and toolbar). Lets a
+    /// handler give one command a key-specific meaning, e.g. Right expands tree rows where
+    /// Enter opens. Set here rather than read from `NSApp.currentEvent`, because commands from
+    /// the system event tap run after their key event is gone.
+    private(set) var triggeringChord: KeyChord?
+
     func canPerform(_ command: Command) -> Bool {
         (appHandler?.canPerform(command) ?? false) || (windowHandler?.canPerform(command) ?? false)
     }
 
     @discardableResult
-    func perform(_ command: Command) -> Bool {
+    func perform(_ command: Command, chord: KeyChord? = nil) -> Bool {
+        triggeringChord = chord
+        defer { triggeringChord = nil }
         if appHandler?.canPerform(command) == true { return appHandler?.perform(command) ?? false }
         if windowHandler?.canPerform(command) == true { return windowHandler?.perform(command) ?? false }
         return false
@@ -89,7 +97,7 @@ final class KeyDispatcher {
         guard let chord = KeyEventTranslator.chord(for: event),
               let command = command(forKeyDownIn: event.window, chord: chord) else { return false }
         Log.shortcuts.debug("Key \(chord.description, privacy: .public) → \(command.rawValue, privacy: .public)")
-        router.perform(command)
+        router.perform(command, chord: chord)
         return true
     }
 

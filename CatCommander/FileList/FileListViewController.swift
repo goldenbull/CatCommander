@@ -6,6 +6,8 @@ protocol FileListDelegate: AnyObject {
     func fileListOpenInNewTab(_ location: ResourceRef)
     /// Marks or cursor changed: refresh the status bar.
     func fileListStateDidChange()
+    /// Files changed on disk through this list (rename): other views of the folder refresh.
+    func fileListDidModifyFiles()
 }
 
 /// Shows the active tab of one panel. One instance per panel, shared by all of its tabs:
@@ -15,7 +17,7 @@ protocol FileListDelegate: AnyObject {
 /// The cursor is the outline view's (single) selected row; marks are a separate set in the tab
 /// and draw as red text, as in Total Commander.
 @MainActor
-final class FileListViewController: NSViewController, CommandHandler, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
+final class FileListViewController: NSViewController, CommandHandler, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate, NSTextFieldDelegate {
     weak var delegate: FileListDelegate?
     private let services: AppServices
     private let side: PanelSide
@@ -284,6 +286,14 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         return currentEntry.map { [$0] } ?? []
     }
 
+    /// Where the cursor goes when `removed` disappear: the next remaining row, else the one before.
+    func cursorAfterRemoving(_ removed: Set<ResourceRef>) -> ResourceRef? {
+        let rows = rowNodes.map(\.entry.resource)
+        let start = max(outlineView.selectedRow, 0)
+        guard start < rows.count else { return nil }
+        return rows[start...].first { !removed.contains($0) } ?? rows[..<start].last { !removed.contains($0) }
+    }
+
     /// Every displayed file row, top level and opened tree nodes alike.
     private var rowNodes: [FileNode] {
         (0..<outlineView.numberOfRows).compactMap { outlineView.item(atRow: $0) as? FileNode }
@@ -311,6 +321,10 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         delegate?.fileListStateDidChange()
     }
 
+    func unmark(_ resources: [ResourceRef]) {
+        setMarked(false, resources)
+    }
+
     private func toggleMarkAtCursor() {
         guard let tab, let entry = currentEntry else { return }
         setMarked(!tab.marks.contains(entry.resource), [entry.resource])
@@ -324,14 +338,14 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     }
 
     /// Enter: folders are entered, containers (zip/7z) too; files and packages open with their
-    /// default app (decision F).
-    private func open(_ entry: ListingEntry) {
+    /// default app (decision F). Right steps in only: on a file or package it does nothing.
+    private func open(_ entry: ListingEntry, openFiles: Bool = true) {
         let item = entry.item
         if item.isDirectoryLike {
             navigate(to: entry.resource)
         } else if item.kind != .package, services.registry.isContainer(item, in: entry.resource.provider) {
             enter(entry)
-        } else {
+        } else if openFiles {
             openWithDefaultApp(entry)
         }
     }
@@ -359,18 +373,48 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         Task { await tab?.navigate(to: location) }
     }
 
+    /// Enter on a file, Shift+Enter and F4: the app macOS assigns to the file type.
     private func openWithDefaultApp(_ entry: ListingEntry) {
+        withLocalFile(entry) { NSWorkspace.shared.open($0) }
+    }
+
+    /// F3: the file in the system Preview app. Types Preview doesn't open are reported instead of
+    /// launching Preview just to show its error.
+    private func openInPreview(_ entry: ListingEntry) {
+        withLocalFile(entry) { [services] url in
+            let workspace = NSWorkspace.shared
+            guard let preview = workspace.urlForApplication(withBundleIdentifier: "com.apple.Preview") else {
+                services.notify("The Preview app was not found")
+                return
+            }
+            let previewPath = preview.resolvingSymlinksInPath().path
+            guard workspace.urlsForApplications(toOpen: url).contains(where: { $0.resolvingSymlinksInPath().path == previewPath }) else {
+                services.notify("Preview cannot open \(url.lastPathComponent)")
+                return
+            }
+            Task {
+                do {
+                    _ = try await workspace.open([url], withApplicationAt: preview, configuration: NSWorkspace.OpenConfiguration())
+                } catch {
+                    services.notify("Cannot open \(url.lastPathComponent) in Preview: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// Runs `body` with a local file for `entry`: the file itself, or for archive entries a
+    /// temporary copy (encrypted ones ask for the password).
+    private func withLocalFile(_ entry: ListingEntry, _ body: @escaping @MainActor (URL) -> Void) {
         if let url = entry.resource.localURL {
-            NSWorkspace.shared.open(url)
+            body(url)
         } else if let provider = entry.resource.provider as? any ExtractingProvider {
-            // Archive entries open from a temporary copy; encrypted ones ask for the password.
             Task {
                 do {
                     guard let file = try await services.retryingWithPassword(for: entry.item.name, { password in
                         if let password, let archive = provider as? ArchiveFileSystemProvider { archive.currentPassword = password }
                         return try await provider.extractToTemporaryFile(entry.item.path)
                     }) else { return }
-                    NSWorkspace.shared.open(file)
+                    body(file)
                 } catch {
                     services.notify("Cannot extract \(entry.item.name): \(error.localizedDescription)")
                 }
@@ -399,6 +443,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         switch command {
         case .goIntoCurrentFolder, .openWithDefaultApp:
             return entry != nil
+        case .previewFile, .editFile:
+            // Files and packages; folders have nothing to show or edit.
+            return entry.map { !$0.item.isDirectoryLike } ?? false
+        case .rename:
+            return renaming == nil && entry?.resource.localURL != nil && entry?.resource.provider is LocalFileSystemProvider
         case .copyItemNames, .copyItemPaths:
             return !targetEntries.isEmpty
         case .enterItem:
@@ -417,7 +466,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .copyContainerPath:
             return true
         case .expandCurrentFolder:
-            return tab.location != nil
+            return expandCurrentFolderRoot != nil
         case .expandSelectedFolders:
             return targetEntries.contains { $0.item.kind == .directory }
         default:
@@ -430,23 +479,31 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         let current = outlineView.selectedRow
         switch command {
         case .goIntoCurrentFolder:
-            if isArrowKeyInTree(right: true), let node = currentNode {
-                expandOrStepIn(node)
+            if isTriggered(by: .right) {
+                if tab.viewMode == .tree, let node = currentNode {
+                    expandOrStepIn(node)
+                } else if let entry = currentEntry {
+                    open(entry, openFiles: false)
+                }
             } else if let entry = currentEntry {
                 open(entry)
             }
         case .expandCurrentFolder:
-            if let location = tab.location { tab.expand(roots: [location]) }
+            if let root = expandCurrentFolderRoot { tab.expand(roots: [root]) }
         case .expandSelectedFolders:
             tab.expand(roots: targetEntries.filter { $0.item.kind == .directory }.map(\.resource))
         case .enterItem:
             if let entry = currentEntry { enter(entry) }
-        case .openWithDefaultApp:
+        case .openWithDefaultApp, .editFile:
             if let entry = currentEntry { openWithDefaultApp(entry) }
+        case .previewFile:
+            if let entry = currentEntry { openInPreview(entry) }
+        case .rename:
+            beginRename()
         case .revealInFinder:
             NSWorkspace.shared.activateFileViewerSelecting(targetEntries.compactMap { $0.resource.localURL })
         case .goBackToParentFolder:
-            if isArrowKeyInTree(right: false), let node = currentNode, collapseOrStepOut(node) {
+            if tab.viewMode == .tree, isTriggered(by: .left), let node = currentNode, collapseOrStepOut(node) {
                 break
             }
             // From a nested tree row, "up" means the listed folder's parent, as from the top level.
@@ -456,7 +513,9 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .gotoLastItem: selectRow(outlineView.numberOfRows - 1, scroll: true)
         case .pageUp: selectRow(current - rowsPerPage, scroll: true)
         case .pageDown: selectRow(current + rowsPerPage, scroll: true)
-        case .toggleMark, .selectAndMoveDown:
+        case .toggleMark:
+            toggleMarkAtCursor()
+        case .selectAndMoveDown:
             toggleMarkAtCursor()
             selectRow(current + 1, scroll: true)
         case .selectAndMoveUp:
@@ -495,14 +554,21 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
 
     /// In tree mode Left/Right open and close nodes, as in every tree view; Enter and Backspace
     /// keep navigating. Both keys run the same commands, so look at the key itself.
-    private func isArrowKeyInTree(right: Bool) -> Bool {
-        guard tab?.viewMode == .tree, let event = NSApp.currentEvent, event.type == .keyDown else { return false }
-        return event.keyCode == (right ? 124 : 123)
+    /// Whether the command being performed came from `key` (any modifiers), not a menu or
+    /// another bound key.
+    private func isTriggered(by key: NamedKey) -> Bool {
+        services.router.triggeringChord?.key == .named(key)
+    }
+
+    /// Cmd+B: the folder under the cursor; on a file, the folder the panel shows.
+    private var expandCurrentFolderRoot: ResourceRef? {
+        if let entry = currentEntry, entry.item.kind == .directory { return entry.resource }
+        return tab?.location
     }
 
     private func expandOrStepIn(_ node: FileNode) {
         guard node.canHaveChildren else {
-            if let entry = currentEntry { open(entry) }
+            if let entry = currentEntry { open(entry, openFiles: false) }
             return
         }
         if outlineView.isItemExpanded(node) {
@@ -676,6 +742,70 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         if item.isDirectoryLike { return item.kind == .symlink ? "<LNK>" : "<DIR>" }
         guard let size = item.size, item.kind != .package else { return "" }
         return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    // MARK: - Inline rename
+
+    private var renaming: (entry: ListingEntry, cell: FileCellView)?
+
+    /// Shift+F6 / F2: edit the name in place, the base name selected (like Finder). Enter
+    /// renames, Esc cancels, clicking elsewhere renames.
+    private func beginRename() {
+        let row = outlineView.selectedRow
+        guard let entry = currentEntry, row >= 0,
+              let column = outlineView.tableColumns.firstIndex(where: { $0.identifier == FileColumn.name.identifier }) else { return }
+        outlineView.scrollRowToVisible(row)
+        guard let cell = outlineView.view(atColumn: column, row: row, makeIfNecessary: true) as? FileCellView,
+              let field = cell.textField else { return }
+        renaming = (entry, cell)
+        cell.beginEditing(name: entry.item.name, delegate: self)
+        view.window?.makeFirstResponder(field)
+        let name = entry.item.name as NSString
+        let ext = entry.item.fileExtension
+        let baseLength = ext.isEmpty ? name.length : name.length - (ext as NSString).length - 1
+        field.currentEditor()?.selectedRange = NSRange(location: 0, length: baseLength)
+    }
+
+    private func finishRename(commit: Bool) {
+        guard let (entry, cell) = renaming else { return }
+        renaming = nil
+        let newName = cell.textField?.stringValue ?? entry.item.name
+        cell.endEditing()
+        view.window?.makeFirstResponder(outlineView)
+        let row = outlineView.row(for: cell)
+        if row >= 0 {
+            outlineView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integersIn: 0..<outlineView.numberOfColumns))
+        }
+        guard commit, newName != entry.item.name, let url = entry.resource.localURL,
+              let parent = VirtualPath.parent(of: entry.resource.path) else { return }
+        do {
+            try LocalFileActions.rename(url, to: newName)
+            let renamed = ResourceRef(entry.resource.provider, VirtualPath.join(parent, newName))
+            if tab?.marks.remove(entry.resource) != nil { tab?.marks.insert(renamed) }
+            Task { await tab?.refresh(select: renamed) }
+            delegate?.fileListDidModifyFiles()
+        } catch {
+            services.notify(error.localizedDescription)
+        }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard renaming != nil else { return false }
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)):
+            finishRename(commit: true)
+            return true
+        case #selector(NSResponder.cancelOperation(_:)):
+            finishRename(commit: false)
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Focus left the field (a click elsewhere): keep the new name, as Finder does.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        finishRename(commit: true)
     }
 
     private func reloadIcon(for node: FileNode) {

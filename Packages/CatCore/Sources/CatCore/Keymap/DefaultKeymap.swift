@@ -4,7 +4,7 @@
 public enum DefaultKeymap {
     public static let bindings: [Command: [String]] = [
         .goIntoCurrentFolder: ["Enter", "Right"],
-        .goBackToParentFolder: ["Left", "Backspace"],
+        .goBackToParentFolder: ["Left"],
         .goBackInHistory: ["Opt+Left"],
         .goForwardInHistory: ["Opt+Right"],
         .gotoFirstItem: ["Home"],
@@ -18,9 +18,9 @@ public enum DefaultKeymap {
         .goHome: ["Cmd+Shift+H"],
         .refresh: ["Cmd+R"],
 
-        .toggleMark: ["Space", "Insert"],
+        .toggleMark: ["Space"],
         .selectAndMoveUp: ["Shift+Up"],
-        .selectAndMoveDown: ["Shift+Down"],
+        .selectAndMoveDown: ["Shift+Down", "Insert"],
         .selectAll: ["Cmd+A"],
         .clearSelection: ["Escape"],
         .reverseSelection: ["Cmd+Shift+R"],
@@ -50,7 +50,8 @@ public enum DefaultKeymap {
         .copy: ["F5"],
         .move: ["F6"],
         .rename: ["Shift+F6", "F2"],
-        .delete: ["F8", "Delete", "Cmd+Backspace"],
+        .delete: ["F8", "Delete", "Backspace", "Cmd+Backspace"],
+        .deletePermanently: ["Shift+F8", "Shift+Delete", "Shift+Backspace", "Cmd+Opt+Backspace"],
         .createDirectory: ["F7"],
         .previewFile: ["F3"],
         .editFile: ["F4"],

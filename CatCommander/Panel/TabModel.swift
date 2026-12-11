@@ -34,9 +34,10 @@ final class TabModel {
     var showHidden = false { didSet { rebuildDisplayed(); notify(.displayOptionsChanged) } }
     var viewMode: ViewMode = .list { didSet { if oldValue != viewMode { notify(.displayOptionsChanged) } } }
 
-    /// Directories and expansions keep separate orders: an expansion reads best grouped by path.
+    /// Directories and expansions keep separate orders (both start by name; same-named files in
+    /// an expansion then go by path), so re-sorting one doesn't change the other.
     private var directorySortOrder = FileSortOrder()
-    private var expandedSortOrder = FileSortOrder(key: .path)
+    private var expandedSortOrder = FileSortOrder()
     var sortOrder: FileSortOrder {
         get { isExpanded ? expandedSortOrder : directorySortOrder }
         set {
@@ -159,9 +160,10 @@ final class TabModel {
         return true
     }
 
-    func refresh() async {
+    /// Re-reads the listing; `select` puts the cursor on another row (after a rename or delete).
+    func refresh(select: ResourceRef? = nil) async {
         if let location = listing.location {
-            await navigate(to: location, select: cursor, history: .none)
+            await navigate(to: location, select: select ?? cursor, history: .none)
         } else if let expanded = listing as? ExpandedListing {
             expand(roots: expanded.roots)
         }

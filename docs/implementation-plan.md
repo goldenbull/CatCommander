@@ -64,7 +64,8 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | goBackToParentFolder | `Left`, `Backspace` | ✅ |
 | goBackInHistory / goForwardInHistory | `Alt+Left` / `Alt+Right` | ✅ |
 | gotoFirstItem / gotoLastItem | `Home` / `End` | ✅ |
-| toggleMark（TC 的 Space/Insert 标记） | `Space`, `Insert` | ✅ |
+| toggleMark（标记，光标不动） | `Space` | ✅ |
+| selectAndMoveDown / selectAndMoveUp（标记并移动，TC 的 Insert） | `Shift+Down`, `Insert` / `Shift+Up` | ✅ |
 | selectAll / clearSelection / reverseSelection | `Cmd+A` / `Escape` / `Cmd+Shift+R` | ✅ |
 | expandCurrentFolder / expandSelectedFolders | `Cmd+B` / `Cmd+Shift+B` | ✅ |
 | toggleViewMode（列表 ↔ 树） | `Cmd+T` *(新增)* | ✅ |
@@ -78,7 +79,8 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | openWithDefaultApp（用默认程序打开） | `Shift+Enter` *(新增)* | ✅ |
 | focusPathBar *(新增)* | `Cmd+L` | ✅ |
 | copy / move / rename / delete / createDirectory | `F5` / `F6` / `Shift+F6`,`F2` / `F8`,`Delete` / `F7` | 只有菜单项，后续实现 |
-| previewFile / editFile / openFind / openTerminal … | `F3` / `F4` / `Alt+F7` / `Cmd+G` … | 只有菜单项，后续实现 |
+| previewFile（用系统"预览" App 打开）/ editFile（用默认程序打开） | `F3` / `F4` | ✅ |
+| openFind / openTerminal … | `Alt+F7` / `Cmd+G` … | 只有菜单项，后续实现 |
 
 ### 1.2 YAML 配置文件
 
@@ -252,8 +254,9 @@ quickAccess:                   # 常用目录栏，见 2.2；不写就用默认�
 ### 3.3 展开（TC 的 Ctrl+B / Ctrl+Shift+B）
 
 - `ExpandedListingSource(roots:)`：
-  - `Cmd+B` 以当前目录为根。
+  - `Cmd+B` 以光标所在的目录为根；光标在文件上时，用当前面板的目录。
   - `Cmd+Shift+B` 以标记了的目录为根；没有标记时，用光标所在的目录。
+- 结果里只列文件（包括 .app 这类包），不列子目录。
 - 每一行都保留自己原本的 provider 和所在目录。所以同一份结果里可以混有本地文件和压缩包里的文件，按 `Left` 会回到当前行所在的目录（沿用老项目）。
 - **比老项目改进的地方**：
   - 扫描时一批一批地流式返回结果（`AsyncThrowingStream`），界面边扫边显示，按 Esc 取消。避免在 `~` 这种大目录上一直卡住。

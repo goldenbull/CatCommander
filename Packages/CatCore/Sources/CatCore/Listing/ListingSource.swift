@@ -103,9 +103,10 @@ public struct ExpandedListing: ListingSource {
         "⤓ " + roots.map(\.externalAddress).joined(separator: ", ")
     }
 
-    /// Depth-first, folders before files within each directory. Unreadable subdirectories are
-    /// skipped (logged); only a failing root fails the whole stream. Symlinked directories and
-    /// packages are listed but not descended into, which also rules out cycles.
+    /// Files only (folders are walked, not listed), depth-first in name order. Packages count as
+    /// files. Unreadable subdirectories are skipped (logged); only a failing root fails the
+    /// whole stream. Symlinked directories are neither listed nor descended into, which also
+    /// rules out cycles.
     public func entries(includeHidden: Bool) -> AsyncThrowingStream<[ListingEntry], Error> {
         let roots = roots
         let batchSize = batchSize
@@ -144,10 +145,11 @@ public struct ExpandedListing: ListingSource {
                                 .sorted(by: FileSorter.foldersFirstByName)
                             var subdirectories: [ResourceRef] = []
                             for item in visible {
-                                batch.append(ListingEntry(item: item, provider: directory.provider,
-                                                          container: directory, relativeDirectory: display))
                                 if item.kind == .directory {
                                     subdirectories.append(ResourceRef(directory.provider, item.path))
+                                } else if !item.isDirectoryLike {
+                                    batch.append(ListingEntry(item: item, provider: directory.provider,
+                                                              container: directory, relativeDirectory: display))
                                 }
                             }
                             // Reverse so the first subdirectory is scanned next (depth-first, in order).
