@@ -21,6 +21,8 @@ final class TabModel {
         case displayOptionsChanged
         /// A folder size (Space) started or finished calculating.
         case folderSizesChanged
+        /// The quick filter changed; same entries, fewer or more of them shown.
+        case filterChanged
     }
 
     let id = UUID()
@@ -34,7 +36,14 @@ final class TabModel {
     private var navigationGeneration = 0
 
     var showHidden = false { didSet { rebuildDisplayed(); notify(.displayOptionsChanged) } }
-    var viewMode: ViewMode = .list { didSet { if oldValue != viewMode { notify(.displayOptionsChanged) } } }
+    var viewMode: ViewMode = .list {
+        didSet {
+            guard oldValue != viewMode else { return }
+            // The filter keeps folders in tree mode only.
+            if filter != nil { rebuildDisplayed() }
+            notify(.displayOptionsChanged)
+        }
+    }
 
     /// Directories and expansions keep separate orders (both start by name; same-named files in
     /// an expansion then go by path), so re-sorting one doesn't change the other.
@@ -50,8 +59,17 @@ final class TabModel {
         }
     }
 
-    /// Entries in display order, hidden files filtered as configured.
+    /// The quick filter as typed. Never survives a new folder or a tab switch.
+    private(set) var filterText = ""
+    /// The filter in effect: `filterText` compiled, or the last valid one while `filterText`
+    /// is an unfinished regular expression (then `filterError` says why).
+    private(set) var filter: NameFilter?
+    private(set) var filterError: String?
+    var hasFilter: Bool { !filterText.isEmpty }
+    /// Entries in display order, hidden files and the quick filter applied.
     private(set) var visibleEntries: [ListingEntry] = []
+    /// How many rows there would be without the quick filter (its "12 of 340").
+    private(set) var unfilteredCount = 0
     /// Totals over `visibleEntries`, kept incrementally for the status bar (expansions reach
     /// hundreds of thousands of rows).
     private(set) var summary = EntrySummary()
@@ -140,7 +158,9 @@ final class TabModel {
                 for try await batch in target.entries(includeHidden: true) {
                     guard let self, generation == self.navigationGeneration else { return }
                     self.entries.append(contentsOf: batch)
-                    let shown = self.showHidden ? batch : batch.filter { !$0.item.isHidden }
+                    let unfiltered = self.showHidden ? batch : batch.filter { !$0.item.isHidden }
+                    self.unfilteredCount += unfiltered.count
+                    let shown = self.filter.map { filter in unfiltered.filter { self.passes($0, filter) } } ?? unfiltered
                     self.visibleEntries = FileSorter.merge(self.visibleEntries, with: shown, by: self.sortOrder)
                     self.summary.add(shown)
                     self.notify(.entriesAppended)
@@ -215,6 +235,9 @@ final class TabModel {
         // fresh (marks never survive a directory change - TC convention).
         let isRefresh = previous.kind == newListing.kind && previous.address == newListing.address
         if !isRefresh {
+            filterText = ""
+            filter = nil
+            filterError = nil
             marks = []
             cursor = nil
             scrollPosition = nil
@@ -267,8 +290,43 @@ final class TabModel {
         folderSizes = [:]
     }
 
+    // MARK: - Quick filter
+
+    /// Sets the quick filter from typed text; empty text removes it. A regular expression that
+    /// doesn't compile (yet) keeps the previous filter and reports `filterError`.
+    func setFilter(_ text: String, mode: NameFilter.Mode) {
+        let new: NameFilter?
+        let problem: String?
+        do {
+            new = try NameFilter(text, mode: mode)
+            problem = nil
+        } catch {
+            new = filter
+            problem = error.localizedDescription
+        }
+        guard text != filterText || new != filter || problem != filterError else { return }
+        filterText = text
+        filterError = problem
+        if new != filter {
+            filter = new
+            rebuildDisplayed()
+        }
+        notify(.filterChanged)
+    }
+
+    func clearFilter() { setFilter("", mode: .terms) }
+
+    /// Whether the quick filter keeps `entry`. In tree mode folders always stay, so the tree
+    /// can still be opened to reach matching files inside.
+    func passes(_ entry: ListingEntry, _ filter: NameFilter) -> Bool {
+        (viewMode == .tree && entry.item.kind == .directory) || filter.matches(entry.item.name)
+    }
+
     private func rebuildDisplayed() {
-        visibleEntries = FileSorter.sort(showHidden ? entries : entries.filter { !$0.item.isHidden }, by: sortOrder)
+        let unfiltered = showHidden ? entries : entries.filter { !$0.item.isHidden }
+        unfilteredCount = unfiltered.count
+        let shown = filter.map { filter in unfiltered.filter { passes($0, filter) } } ?? unfiltered
+        visibleEntries = FileSorter.sort(shown, by: sortOrder)
         summary = EntrySummary()
         summary.add(visibleEntries)
     }

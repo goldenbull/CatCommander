@@ -8,6 +8,8 @@ protocol FileListDelegate: AnyObject {
     func fileListStateDidChange()
     /// Files changed on disk through this list (rename): other views of the folder refresh.
     func fileListDidModifyFiles()
+    /// A character was typed in browsing mode: start the quick filter with it.
+    func fileListDidStartTyping(_ event: NSEvent)
 }
 
 /// Shows the active tab of one panel. One instance per panel, shared by all of its tabs:
@@ -84,6 +86,9 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         outlineView.delegate = self
         outlineView.target = self
         outlineView.doubleAction = #selector(doubleClicked)
+        // Typing filters the list instead (see FileOutlineView.keyDown).
+        outlineView.allowsTypeSelect = false
+        outlineView.onTyping = { [weak self] event in self?.delegate?.fileListDidStartTyping(event) }
 
         let menu = NSMenu()
         menu.delegate = self
@@ -146,7 +151,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
                 }
             }
             return
-        case .displayOptionsChanged:
+        case .displayOptionsChanged, .filterChanged:
             let cursor = currentEntry?.resource ?? tab.cursor
             updateColumns()
             rebuildNodes()
@@ -275,6 +280,14 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         return outlineView.row(forItem: node)
     }
 
+    /// Moves the cursor while the quick filter field has the keyboard (Up/Down, Page Up/Down).
+    func moveCursor(by rows: Int) {
+        let current = outlineView.selectedRow
+        selectRow(current < 0 ? 0 : current + rows, scroll: true)
+    }
+
+    func moveCursorByPage(_ direction: Int) { moveCursor(by: direction * rowsPerPage) }
+
     private var rowsPerPage: Int {
         max(1, Int(scrollView.contentView.bounds.height / (outlineView.rowHeight + outlineView.intercellSpacing.height)) - 1)
     }
@@ -282,8 +295,10 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     /// Marked entries, or the cursor's entry when nothing is marked (TC's rule for operations).
     var targetEntries: [ListingEntry] {
         guard let tab else { return [] }
+        // Rows the quick filter hides keep their marks but are never acted on.
         if !tab.marks.isEmpty {
-            return rowNodes.map(\.entry).filter { tab.marks.contains($0.resource) }
+            let marked = rowNodes.map(\.entry).filter { tab.marks.contains($0.resource) }
+            if !marked.isEmpty { return marked }
         }
         return currentEntry.map { [$0] } ?? []
     }
@@ -472,7 +487,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
              .selectAll, .reverseSelection:
             return !nodes.isEmpty
         case .clearSelection:
-            return tab.isLoading || !tab.marks.isEmpty
+            return tab.isLoading || tab.hasFilter || !tab.marks.isEmpty
         case .openSelectedFolderInNewTab:
             return entry?.item.isDirectoryLike == true || tab.location != nil
         case .copyContainerPath:
@@ -541,8 +556,13 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             tab.marks = all.subtracting(marked)
             setMarked(true, [])
         case .clearSelection:
-            // Esc first stops a running expansion scan, then clears marks.
-            if !tab.cancelLoading() { setMarked(false, tab.marks) }
+            // Esc first stops a running expansion scan, then clears the quick filter, then marks.
+            if tab.cancelLoading() {
+            } else if tab.hasFilter {
+                tab.clearFilter()
+            } else {
+                setMarked(false, tab.marks)
+            }
         case .openSelectedFolderInNewTab:
             if let entry = currentEntry, entry.item.isDirectoryLike {
                 delegate?.fileListOpenInNewTab(entry.resource)
@@ -645,9 +665,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     private func childNodes(of node: FileNode, items: [FileItem]) -> [FileNode] {
         guard let tab else { return [] }
         let parent = node.entry.resource
+        let filter = tab.filter
         let entries = items
             .filter { tab.showHidden || !$0.isHidden }
             .map { ListingEntry(item: $0, provider: parent.provider, container: parent) }
+            .filter { entry in filter.map { tab.passes(entry, $0) } ?? true }
         return FileSorter.sort(entries, by: tab.sortOrder).map { entry in
             let child = FileNode(entry: entry)
             nodeMap[entry.resource] = child

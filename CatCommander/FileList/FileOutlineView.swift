@@ -67,6 +67,26 @@ enum FileColumn: String, CaseIterable {
 /// The file list control. Keyboard commands arrive through the command chain; what's left
 /// (arrows, type-to-select) is NSOutlineView's own behaviour.
 final class FileOutlineView: NSOutlineView {
+    /// Unbound printable keys (bound ones were taken by the key dispatcher already).
+    var onTyping: ((NSEvent) -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        if let onTyping, Self.isTyping(event) {
+            onTyping(event)
+        } else {
+            super.keyDown(with: event)
+        }
+    }
+
+    /// Text input: no Cmd/Ctrl, and a character that isn't a control or function key.
+    static func isTyping(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control]).isEmpty,
+              let scalar = event.characters?.unicodeScalars.first else { return false }
+        if CharacterSet.controlCharacters.contains(scalar) { return false }
+        // NSUpArrowFunctionKey ... : the private-use range AppKit uses for special keys.
+        return !(0xF700...0xF8FF).contains(scalar.value)
+    }
+
     /// Right-clicking a row moves the cursor there first (TC behaviour), then shows the menu.
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
@@ -172,7 +192,8 @@ final class FileCellView: NSTableCellView {
         }
         let onCursor = backgroundStyle == .emphasized
         if isMarked {
-            label.textColor = onCursor ? .systemYellow : .systemRed
+            // Marked rows are red everywhere, the cursor row too (it keeps its blue background).
+            label.textColor = .systemRed
         } else {
             label.textColor = onCursor ? .alternateSelectedControlTextColor : .labelColor
         }

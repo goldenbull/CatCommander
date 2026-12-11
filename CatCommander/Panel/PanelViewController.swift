@@ -16,7 +16,7 @@ protocol PanelHost: AnyObject {
 
 /// One side of the dual-panel window: quick-access bar, tab bar, path bar, file list, status bar.
 @MainActor
-final class PanelViewController: NSViewController, CommandHandler, FileListDelegate {
+final class PanelViewController: NSViewController, CommandHandler, FileListDelegate, NSTextFieldDelegate {
     let side: PanelSide
     private let services: AppServices
     weak var host: PanelHost?
@@ -29,6 +29,10 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     let pathBar = PathBarView()
     let fileList: FileListViewController
     let statusBar = StatusBarView()
+    private let filterBar = FilterBarView()
+    /// The `.*` button: normal (all space-separated words) or regular expression. Belongs to
+    /// the panel, so it outlives the filter text, which every new folder clears.
+    private var filterMode: NameFilter.Mode = .terms
     private var folderPopover: NSPopover?
 
     var isActive = false {
@@ -54,7 +58,10 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
 
         addChild(fileList)
         fileList.delegate = self
-        let stack = NSStackView(views: [quickAccessBar, tabBar, pathBar, separators[0], fileList.view, separators[1], statusBar])
+        filterBar.isHidden = true
+        filterBar.field.delegate = self
+        filterBar.onToggleMode = { [weak self] in self?.toggleFilterMode() }
+        let stack = NSStackView(views: [quickAccessBar, tabBar, pathBar, separators[0], fileList.view, filterBar, separators[1], statusBar])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.alignment = .leading
@@ -127,6 +134,12 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         // Streamed batches update the status through the file list's throttled refresh.
         if change != .entriesAppended { updateStatus() }
         fileList.tabDidChange(change)
+        // A new folder cleared the filter: stop typing it.
+        if change == .listingChanged, !tab.hasFilter, filterBar.isEditing {
+            filterBar.field.stringValue = ""
+            fileList.focus()
+        }
+        updateFilterBar()
     }
 
     private func updateTabBar() {
@@ -134,10 +147,14 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     }
 
     private func showActiveTab() {
+        // Switching tabs starts every tab unfiltered.
+        if filterBar.isEditing { fileList.focus() }
+        tabs.forEach { $0.clearFilter() }
         updateTabBar()
         pathBar.show(address: activeTab.address)
         updateStatus()
         fileList.tab = activeTab
+        updateFilterBar()
     }
 
     @discardableResult
@@ -269,6 +286,91 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
 
     func fileListDidModifyFiles() {
         host?.panelDidModifyFiles(self)
+    }
+
+    // MARK: - Quick filter
+
+    /// Modes: browsing (the list has the keyboard), renaming (a name cell is a text field) and
+    /// filter editing (the filter box has it). A printable key in browsing mode opens the
+    /// filter box with that character; every edit filters at once. Enter or Esc go back to
+    /// browsing with the filter kept; Esc while browsing clears it (`clearSelection`).
+    func fileListDidStartTyping(_ event: NSEvent) {
+        beginFilterEditing()
+        // Hand the key itself to the field editor, so input methods (Pinyin, ...) see it too.
+        filterBar.field.currentEditor()?.keyDown(with: event)
+    }
+
+    private func beginFilterEditing() {
+        guard !filterBar.isEditing else { return }
+        filterBar.field.stringValue = activeTab.filterText
+        filterBar.isHidden = false
+        view.window?.makeFirstResponder(filterBar.field)
+        // Typing again continues the current filter rather than replacing it.
+        let end = (filterBar.field.stringValue as NSString).length
+        filterBar.field.currentEditor()?.selectedRange = NSRange(location: end, length: 0)
+        updateFilterBar()
+    }
+
+    /// Enter / Esc in the box: back to the list, the filter stays.
+    private func endFilterEditing() {
+        activeTab.setFilter(filterBar.field.stringValue, mode: filterMode)
+        fileList.focus()
+        updateFilterBar()
+    }
+
+    private func updateFilterBar() {
+        guard isViewLoaded else { return }
+        let editing = filterBar.isEditing
+        if !editing { filterBar.field.stringValue = activeTab.filterText }
+        filterBar.isHidden = !editing && !activeTab.hasFilter
+        filterBar.show(mode: filterMode, error: activeTab.filterError)
+        filterBar.showCount(shown: activeTab.visibleEntries.count, total: activeTab.unfilteredCount)
+    }
+
+    /// The `.*` button: same text, other matching; the keyboard stays where it was.
+    private func toggleFilterMode() {
+        filterMode = filterMode == .terms ? .regex : .terms
+        let text = filterBar.isEditing ? filterBar.field.stringValue : activeTab.filterText
+        activeTab.setFilter(text, mode: filterMode)
+        updateFilterBar()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        guard notification.object as? NSTextField === filterBar.field else { return }
+        // Mid-composition (an input method's marked text) isn't what the user means yet.
+        if let editor = filterBar.field.currentEditor() as? NSTextView, editor.hasMarkedText() { return }
+        activeTab.setFilter(filterBar.field.stringValue, mode: filterMode)
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard notification.object as? NSTextField === filterBar.field else { return }
+        // Focus moved elsewhere (a click on the list): keep what was typed.
+        activeTab.setFilter(filterBar.field.stringValue, mode: filterMode)
+        updateFilterBar()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard control === filterBar.field else { return false }
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)):
+            endFilterEditing()
+        case #selector(NSResponder.moveUp(_:)):
+            fileList.moveCursor(by: -1)
+        case #selector(NSResponder.moveDown(_:)):
+            fileList.moveCursor(by: 1)
+        case #selector(NSResponder.scrollPageUp(_:)), #selector(NSResponder.pageUp(_:)):
+            fileList.moveCursorByPage(-1)
+        case #selector(NSResponder.scrollPageDown(_:)), #selector(NSResponder.pageDown(_:)):
+            fileList.moveCursorByPage(1)
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+            // Leave the box, then let Tab do what it does in the list (switch panels).
+            endFilterEditing()
+            let chord = KeyChord(.tab, selector == #selector(NSResponder.insertBacktab(_:)) ? .shift : [])
+            if let command = services.keymap.command(for: chord) { services.router.perform(command, chord: chord) }
+        default:
+            return false
+        }
+        return true
     }
 
     /// Re-reads the active tab after a file operation; `select` moves the cursor.
