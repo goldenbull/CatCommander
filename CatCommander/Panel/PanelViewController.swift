@@ -12,6 +12,8 @@ protocol PanelHost: AnyObject {
     func panelRequestsActivation(_ panel: PanelViewController)
     /// Files changed through this panel: the other panel may show the same folder.
     func panelDidModifyFiles(_ panel: PanelViewController)
+    /// Tabs were opened, closed, switched or moved to another folder (the session to save).
+    func panelTabsDidChange(_ panel: PanelViewController)
 }
 
 /// One side of the dual-panel window: tab bar, path bar, file list, filter box, status bar.
@@ -33,19 +35,60 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     /// the panel, so it outlives the filter text, which every new folder clears.
     private var filterMode: NameFilter.Mode = .terms
     private var folderPopover: NSPopover?
+    /// Restored tabs that point into an archive: they start in the archive's folder and open
+    /// the address once the panel loads (it may ask for a password).
+    private var pendingRestores: [UUID: (address: String, treeMode: Bool)] = [:]
 
     var isActive = false {
         didSet { pathBar.isActive = isActive }
     }
 
-    init(side: PanelSide, services: AppServices, initialLocation: ResourceRef) {
+    /// Opens the tabs of a saved session, or one tab in the home folder.
+    init(side: PanelSide, services: AppServices, session: WindowSession.Panel?) {
         self.side = side
         self.services = services
         self.fileList = FileListViewController(services: services, side: side)
         super.init(nibName: nil, bundle: nil)
-        let tab = makeTab(location: initialLocation)
-        tabs = [tab]
-        activeTab = tab
+        let home = services.registry.homeDirectory
+        guard let session, !session.tabs.isEmpty else {
+            tabs = [makeTab(location: home)]
+            activeTab = tabs[0]
+            return
+        }
+        tabs = session.tabs.map { saved in
+            // A removed folder reopens at its nearest existing parent.
+            let start = WindowSession.startFolder(for: saved.address)
+            let location = start.map { ResourceRef(services.registry.local, $0.folder) } ?? home
+            let tab = makeTab(location: location) { tab in
+                tab.showHidden = saved.showHidden
+                if start?.isExact == true, saved.treeMode { tab.viewMode = .tree }
+            }
+            if let start, !start.isExact, saved.address.contains("!") {
+                pendingRestores[tab.id] = (saved.address, saved.treeMode)
+            }
+            return tab
+        }
+        activeTab = tabs[session.activeIndex]
+    }
+
+    /// The tabs to save, so the next launch reopens them.
+    var session: WindowSession.Panel {
+        WindowSession.Panel(
+            tabs: tabs.map { tab in
+                WindowSession.Tab(address: pendingRestores[tab.id]?.address ?? tab.restorableAddress,
+                                  showHidden: tab.showHidden,
+                                  treeMode: tab.viewMode == .tree)
+            },
+            activeTab: tabs.firstIndex { $0 === activeTab } ?? 0)
+    }
+
+    private func loadRestoredTab(_ tab: TabModel) async {
+        await tab.navigate(to: tab.location ?? services.registry.homeDirectory)
+        guard let pending = pendingRestores.removeValue(forKey: tab.id) else { return }
+        if await tab.navigate(toAddress: pending.address), pending.treeMode,
+           tab.location?.provider.supportsTreeMode == true {
+            tab.viewMode = .tree
+        }
     }
 
     @available(*, unavailable)
@@ -74,7 +117,10 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
 
         wireControls()
         showActiveTab()
-        Task { await activeTab.navigate(to: activeTab.location ?? services.registry.homeDirectory) }
+        // The active tab first, so the visible list fills before the others load.
+        for tab in [activeTab!] + tabs.filter({ $0 !== activeTab }) {
+            Task { await loadRestoredTab(tab) }
+        }
     }
 
     private func wireControls() {
@@ -120,8 +166,10 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
 
     // MARK: - Tabs
 
-    private func makeTab(location: ResourceRef) -> TabModel {
+    /// `configure` runs before the tab reports changes (the panel's views may not exist yet).
+    private func makeTab(location: ResourceRef, configure: (TabModel) -> Void = { _ in }) -> TabModel {
         let tab = TabModel(services: services, location: location)
+        configure(tab)
         tab.onChange = { [weak self] tab, change in self?.tabDidChange(tab, change) }
         return tab
     }
@@ -133,8 +181,9 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         // Streamed batches update the status through the file list's throttled refresh.
         if change != .entriesAppended { updateStatus() }
         fileList.tabDidChange(change)
-        // A new folder cleared the filter: stop typing it.
-        if change == .listingChanged, !tab.hasFilter, filterBar.isEditing {
+        // The filter was cleared from outside the box (a new folder, Esc/Unmark All from the
+        // menu): stop typing it. Typing never leaves text in the box without a filter.
+        if !tab.hasFilter, filterBar.isEditing, change == .listingChanged || !filterBar.field.stringValue.isEmpty {
             filterBar.field.stringValue = ""
             fileList.focus()
         }
@@ -143,6 +192,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
 
     private func updateTabBar() {
         tabBar.update(items: tabs.map { TabBarView.Item(id: $0.id, title: $0.title, tooltip: $0.address) }, activeID: activeTab.id)
+        host?.panelTabsDidChange(self)
     }
 
     private func showActiveTab() {

@@ -91,6 +91,11 @@ final class TabModel {
     /// The directory an expansion was started from: history "back" returns there.
     private var expansionOrigin: String?
 
+    /// What a saved session reopens: the folder, or for an expansion the folder it started from.
+    var restorableAddress: String {
+        location?.externalAddress ?? expansionOrigin ?? services.registry.homeDirectory.externalAddress
+    }
+
     var onChange: ((TabModel, Change) -> Void)?
 
     init(services: AppServices, location: ResourceRef) {
@@ -316,10 +321,17 @@ final class TabModel {
 
     func clearFilter() { setFilter("", mode: .terms) }
 
-    /// Whether the quick filter keeps `entry`. In tree mode folders always stay, so the tree
-    /// can still be opened to reach matching files inside.
+    /// Whether the quick filter keeps `entry`: its name matches. In tree mode an open folder
+    /// also stays when something inside it stays, so matches deeper down keep their path.
     func passes(_ entry: ListingEntry, _ filter: NameFilter) -> Bool {
-        (viewMode == .tree && entry.item.kind == .directory) || filter.matches(entry.item.name)
+        if filter.matches(entry.item.name) { return true }
+        let folder = entry.resource
+        guard viewMode == .tree, entry.item.kind == .directory, expandedNodes.contains(folder),
+              let children = treeChildren[folder] else { return false }
+        return children.contains { child in
+            (showHidden || !child.isHidden)
+                && passes(ListingEntry(item: child, provider: folder.provider, container: folder), filter)
+        }
     }
 
     private func rebuildDisplayed() {

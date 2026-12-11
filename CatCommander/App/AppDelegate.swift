@@ -60,6 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
         true
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        mainWindowController?.saveSession()
+    }
+
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
         true
     }

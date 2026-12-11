@@ -298,6 +298,14 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     }
 
     /// Marked entries, or the cursor's entry when nothing is marked (TC's rule for operations).
+    /// Get Info's items: the marked rows or the cursor row, or the listed folder itself when
+    /// the list is empty. Only items on disk (not inside archives).
+    private var infoTargets: [URL] {
+        let entries = targetEntries
+        if !entries.isEmpty { return entries.compactMap { $0.resource.localURL } }
+        return tab?.location?.localURL.map { [$0] } ?? []
+    }
+
     var targetEntries: [ListingEntry] {
         guard let tab else { return [] }
         // Rows the quick filter hides keep their marks but are never acted on.
@@ -486,6 +494,8 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             return entry.map(canEnter) ?? false
         case .revealInFinder:
             return targetEntries.contains { $0.resource.localURL != nil }
+        case .showInfo:
+            return !infoTargets.isEmpty
         case .goBackToParentFolder:
             return tab.listing.backNavigation(from: entry) != nil
         case .gotoFirstItem, .gotoLastItem, .pageUp, .pageDown, .toggleMark, .selectAndMoveUp, .selectAndMoveDown,
@@ -534,6 +544,8 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             beginRename()
         case .revealInFinder:
             NSWorkspace.shared.activateFileViewerSelecting(targetEntries.compactMap { $0.resource.localURL })
+        case .showInfo:
+            if let message = FinderInfo.show(infoTargets) { services.notify(message) }
         case .goBackToParentFolder:
             if tab.viewMode == .tree, isTriggered(by: .left), let node = currentNode, collapseOrStepOut(node) {
                 break
@@ -697,7 +709,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
 
     // MARK: - Context menu
 
-    private static let contextCommands: [Command] = [.goIntoCurrentFolder, .enterItem, .openWithDefaultApp, .revealInFinder, .copyItemPaths]
+    private static let contextCommands: [Command] = [.goIntoCurrentFolder, .enterItem, .openWithDefaultApp, .revealInFinder, .showInfo, .copyItemPaths]
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()

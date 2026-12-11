@@ -17,7 +17,7 @@ enum MenuBuilder {
         let mainMenu = NSMenu()
         mainMenu.addItem(submenuItem(builder.appMenu()))
         mainMenu.addItem(submenuItem(builder.commandMenu("File", [
-            [.goIntoCurrentFolder, .openWithDefaultApp, .enterItem, .revealInFinder],
+            [.goIntoCurrentFolder, .openWithDefaultApp, .enterItem, .revealInFinder, .showInfo],
             [.newTab, .closeTab],
             [.copy, .move, .rename, .delete, .deletePermanently, .createDirectory],
             [.copyFilesToClipboard, .cutFilesToClipboard, .pasteFiles, .pasteFilesAsMove],

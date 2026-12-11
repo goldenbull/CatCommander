@@ -14,13 +14,16 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     private lazy var fileOperations = FileOperationsUI(window: window)
     /// Kept between searches so the last pattern comes back.
     private lazy var findSheet = FindSheet()
+    /// The open tabs, saved shortly after each change and on quit, restored on launch.
+    private static let sessionKey = "WindowSession"
+    private var sessionSave: Task<Void, Never>?
 
     init(services: AppServices) {
         self.services = services
-        let home = services.registry.homeDirectory
-        leftPanel = PanelViewController(side: .left, services: services, initialLocation: home)
-        rightPanel = PanelViewController(side: .right, services: services, initialLocation: home)
-        activePanel = leftPanel
+        let session = WindowSession.decode(UserDefaults.standard.data(forKey: Self.sessionKey))
+        leftPanel = PanelViewController(side: .left, services: services, session: session?.left)
+        rightPanel = PanelViewController(side: .right, services: services, session: session?.right)
+        activePanel = session?.rightIsActive == true ? rightPanel : leftPanel
         content = MainContentViewController(left: leftPanel, right: rightPanel)
 
         let window = NSWindow(
@@ -40,7 +43,7 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
 
         leftPanel.host = self
         rightPanel.host = self
-        setActivePanel(leftPanel)
+        setActivePanel(activePanel)
         installToolbar(in: window)
         content.quickAccessBar.update(entries: services.quickAccess.entries)
         content.quickAccessBar.onSelect = { [weak self] entry in
@@ -66,8 +69,11 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func showWindow(_ sender: Any?) {
+        // Showing the window focuses its first list, which would make the left panel active.
+        let panel = activePanel
         super.showWindow(sender)
-        activePanel.focusFileList()
+        setActivePanel(panel)
+        panel.focusFileList()
     }
 
     var inactivePanel: PanelViewController { activePanel === leftPanel ? rightPanel : leftPanel }
@@ -77,6 +83,30 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         activePanel = panel
         leftPanel.isActive = panel === leftPanel
         rightPanel.isActive = panel === rightPanel
+        scheduleSessionSave()
+    }
+
+    // MARK: - Session
+
+    private func scheduleSessionSave() {
+        sessionSave?.cancel()
+        sessionSave = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.saveSession()
+        }
+    }
+
+    func saveSession() {
+        sessionSave?.cancel()
+        sessionSave = nil
+        let session = WindowSession(left: leftPanel.session, right: rightPanel.session,
+                                    rightIsActive: activePanel === rightPanel)
+        do {
+            UserDefaults.standard.set(try session.encoded(), forKey: Self.sessionKey)
+        } catch {
+            Log.app.error("Cannot save the open tabs: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func apply(config: AppConfig, keymap: Keymap) {
@@ -107,6 +137,10 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
 
     func panelDidModifyFiles(_ panel: PanelViewController) {
         (panel === leftPanel ? rightPanel : leftPanel).refreshActiveTab()
+    }
+
+    func panelTabsDidChange(_ panel: PanelViewController) {
+        scheduleSessionSave()
     }
 
     // MARK: - CommandHandler
@@ -310,7 +344,8 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         .expandCurrentFolder, .toggleViewMode, .toggleHiddenFiles, .refresh,
     ]
 
-    /// A toggle's icon shows its current state: hidden files shown (eye) or not (eye.slash).
+    /// A toggle's icon shows its current state: hidden files shown (eye) or not (eye.slash),
+    /// tree view (indented list) or list view.
     static func symbol(for command: Command, checked: Bool = false) -> String {
         switch command {
         case .goBackInHistory: "chevron.left"
@@ -324,8 +359,9 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         case .createDirectory: "folder.badge.plus"
         case .openFind: "magnifyingglass"
         case .openBatchRename: "character.cursor.ibeam"
-        case .expandCurrentFolder: "list.bullet.indent"
-        case .toggleViewMode: "list.triangle"
+        // Branch view: every subfolder's files stacked into one list.
+        case .expandCurrentFolder: "square.3.layers.3d.down.right"
+        case .toggleViewMode: checked ? "list.bullet.indent" : "list.triangle"
         case .toggleHiddenFiles: checked ? "eye" : "eye.slash"
         case .refresh: "arrow.clockwise"
         default: "questionmark"

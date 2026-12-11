@@ -14,6 +14,7 @@ public enum Command: String, CaseIterable, Sendable, Codable {
     case enterItem
     case openWithDefaultApp
     case revealInFinder
+    case showInfo
     case focusPathBar
     case showFavorites
     case goHome
@@ -87,6 +88,7 @@ public enum Command: String, CaseIterable, Sendable, Codable {
         case .enterItem: "Show Package Contents"
         case .openWithDefaultApp: "Open with Default App"
         case .revealInFinder: "Reveal in Finder"
+        case .showInfo: "Get Info"
         case .focusPathBar: "Go to Path…"
         case .showFavorites: "Favorites…"
         case .goHome: "Home"

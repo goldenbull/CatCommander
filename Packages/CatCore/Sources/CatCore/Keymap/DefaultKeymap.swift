@@ -58,6 +58,7 @@ public enum DefaultKeymap {
         .openFind: ["Opt+F7", "Cmd+F"],
         .openBatchRename: ["Cmd+M"],
         .openTerminal: ["Cmd+G"],
+        .showInfo: ["Cmd+I"],
         .copyFilesToClipboard: ["Cmd+C"],
         .cutFilesToClipboard: ["Cmd+X"],
         .pasteFiles: ["Cmd+V"],
