@@ -75,7 +75,7 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | newTab / openSelectedFolderInNewTab / closeTab | `Cmd+N` *(新增)* / `Cmd+Up` / `Cmd+W` | ✅ |
 | switchTabInSamePanel（以及反方向） | `Ctrl+Tab` / `Ctrl+Shift+Tab` | ✅ |
 | openCurrentFolderInLeftPanel / …RightPanel | `Cmd+Left` / `Cmd+Right` | ✅ |
-| showFavorites（常用目录弹出菜单） | `Cmd+D` | ✅ |
+| showFavorites（收藏夹菜单：常用目录、用户添加的目录、添加/删除当前目录；用户目录保存在 `favorites.json`） | `Cmd+D` | ✅ |
 | enterItem（进入包或压缩包内部，TC 的 Ctrl+PgDn） | `Cmd+PageDown` *(新增)* | ✅ |
 | openWithDefaultApp（用默认程序打开） | `Shift+Enter` *(新增)* | ✅ |
 | focusPathBar *(新增)* | `Cmd+L` | ✅ |
@@ -176,9 +176,9 @@ quickAccess:                   # 常用目录栏，见 2.2；不写就用默认�
 
 ```
 ┌ 窗口：NSToolbar（统一样式，按钮由命令生成，图标用 SF Symbols）──────┐
+│ 常用目录栏（整个窗口共用）⌂ 🖥 📄 ⬇ 💽 🌐 …                    │
 │ ┌──── 左面板 ────────────────┐┃┌──── 右面板 ────────────────┐ │
-│ │ 常用目录栏 ⌂ 🖥 📄 ⬇ 💽 …   │┃│ …                          │ │
-│ │ [tab1][tab2][+]            │┃│                            │ │
+│ │ [tab1][tab2][+]            │┃│ …                          │ │
 │ │ [📂▾][/Users/cjn/src     ][🕘▾]│┃│                            │ │
 │ │ 文件列表（NSOutlineView）   │┃│                            │ │
 │ │ 状态栏：已选 2/120 个文件 …  │┃│                            │ │
@@ -198,11 +198,17 @@ quickAccess:                   # 常用目录栏，见 2.2；不写就用默认�
 
 ### 2.2 常用目录栏（对应 TC 的驱动器栏）
 
-- 默认显示：Home、Desktop、Documents、Downloads、Applications、`/`，再加上所有已挂载的卷（`FileManager.mountedVolumeURLs`）。
+- 整个窗口共用一条，在两个面板上方。点击后在当前活动面板中打开。
+- 默认显示：Home、Desktop、Documents、Downloads、Applications、`/`、Network，再加上所有已挂载的卷（`FileManager.mountedVolumeURLs`）。
+- macOS 没有 Windows 那样的"网上邻居"目录，网络共享（smb、afp、nfs）挂载在 `/Volumes` 下，所以 Network 打开 `/Volumes`。
 - 监听 `NSWorkspace` 的挂载和卸载通知，自动刷新这一栏。
 - 可以用 YAML 的 `quickAccess:` 覆盖默认列表。Finder 侧边栏的"个人收藏"没有公开 API 可以读，所以不做同步。
 - 在状态栏或这一栏的末尾显示当前卷的剩余空间，像 TC 那样。
-- `Cmd+D` 弹出同样内容的菜单，可以只用键盘选。
+- `Cmd+D` 弹出收藏夹菜单，可以只用键盘选，分三部分：
+  1. 常用目录，和这一栏相同。
+  2. 用户添加的目录。保存在配置目录的 `favorites.json`，由程序写入，也可以手工编辑。
+  3. "添加/删除当前目录"：把当前面板的目录加入或移出第 2 部分，可以是压缩包里的目录。
+- 当前目录在菜单里打勾。
 
 ### 2.3 Tab 的实现方式：只存数据，共用一个视图
 

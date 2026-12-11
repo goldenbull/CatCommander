@@ -40,9 +40,13 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         rightPanel.host = self
         setActivePanel(leftPanel)
         installToolbar(in: window)
+        content.quickAccessBar.update(entries: services.quickAccess.entries)
+        content.quickAccessBar.onSelect = { [weak self] entry in
+            self?.activePanel.go(toAddress: entry.path)
+        }
         services.quickAccess.onChange = { [weak self] in
-            self?.leftPanel.quickAccessDidChange()
-            self?.rightPanel.quickAccessDidChange()
+            guard let self else { return }
+            content.quickAccessBar.update(entries: services.quickAccess.entries)
         }
 
         // Clicks move focus; the panel that receives it becomes active. Recording only - this
@@ -288,8 +292,10 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
 
 /// Split view of the two panels plus the notice banner overlay.
 @MainActor
+/// The window's content: the quick-access bar across the top, the two panels below it.
 final class MainContentViewController: NSViewController {
     let banner = NoticeBanner()
+    let quickAccessBar = QuickAccessBar()
     private let split = NSSplitViewController()
 
     init(left: PanelViewController, right: PanelViewController) {
@@ -313,12 +319,24 @@ final class MainContentViewController: NSViewController {
         addChild(split)
         split.view.translatesAutoresizingMaskIntoConstraints = false
         banner.translatesAutoresizingMaskIntoConstraints = false
+        quickAccessBar.translatesAutoresizingMaskIntoConstraints = false
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(quickAccessBar)
+        root.addSubview(separator)
         root.addSubview(split.view)
         root.addSubview(banner)
         NSLayoutConstraint.activate([
+            quickAccessBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            quickAccessBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            quickAccessBar.topAnchor.constraint(equalTo: root.topAnchor),
+            separator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            separator.topAnchor.constraint(equalTo: quickAccessBar.bottomAnchor),
             split.view.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             split.view.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            split.view.topAnchor.constraint(equalTo: root.topAnchor),
+            split.view.topAnchor.constraint(equalTo: separator.bottomAnchor),
             split.view.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),

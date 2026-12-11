@@ -1,8 +1,9 @@
 import AppKit
 import CatCore
 
-/// Entries of the quick-access bar (TC's drive bar): configured or default folders, followed by
-/// every mounted volume. Refreshes itself on mount/unmount.
+/// The commonly used folders: the window's quick-access bar (TC's drive bar) and the top of the
+/// Favorites menu. Configured or default folders, followed by every mounted volume. Refreshes
+/// itself on mount/unmount.
 @MainActor
 final class QuickAccessModel {
     struct Entry: Equatable {
@@ -47,6 +48,8 @@ final class QuickAccessModel {
                 Entry(name: "Downloads", path: home + "/Downloads", symbol: "arrow.down.circle"),
                 Entry(name: "Applications", path: "/Applications", symbol: "square.grid.2x2"),
                 Entry(name: Self.bootVolumeName(), path: "/", symbol: "internaldrive"),
+                // macOS mounts network shares (smb, afp, nfs) under /Volumes, next to the disks.
+                Entry(name: "Network", path: "/Volumes", symbol: "network"),
             ]
         }
         let updated = folders + Self.mountedVolumes()

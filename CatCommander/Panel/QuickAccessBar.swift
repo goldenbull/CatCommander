@@ -1,6 +1,7 @@
 import AppKit
 
-/// TC's drive bar: one small button per quick-access entry.
+/// TC's drive bar, across the top of the window: one small button per commonly used folder.
+/// A click opens it in the active panel.
 @MainActor
 final class QuickAccessBar: NSView {
     private let stack = NSStackView()

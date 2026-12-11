@@ -14,7 +14,7 @@ protocol PanelHost: AnyObject {
     func panelDidModifyFiles(_ panel: PanelViewController)
 }
 
-/// One side of the dual-panel window: quick-access bar, tab bar, path bar, file list, status bar.
+/// One side of the dual-panel window: tab bar, path bar, file list, filter box, status bar.
 @MainActor
 final class PanelViewController: NSViewController, CommandHandler, FileListDelegate, NSTextFieldDelegate {
     let side: PanelSide
@@ -24,7 +24,6 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     private(set) var tabs: [TabModel] = []
     private(set) var activeTab: TabModel!
 
-    private let quickAccessBar = QuickAccessBar()
     private let tabBar = TabBarView()
     let pathBar = PathBarView()
     let fileList: FileListViewController
@@ -61,7 +60,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         filterBar.isHidden = true
         filterBar.field.delegate = self
         filterBar.onToggleMode = { [weak self] in self?.toggleFilterMode() }
-        let stack = NSStackView(views: [quickAccessBar, tabBar, pathBar, separators[0], fileList.view, filterBar, separators[1], statusBar])
+        let stack = NSStackView(views: [tabBar, pathBar, separators[0], fileList.view, filterBar, separators[1], statusBar])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.alignment = .leading
@@ -74,17 +73,11 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         view = stack
 
         wireControls()
-        quickAccessBar.update(entries: services.quickAccess.entries)
         showActiveTab()
         Task { await activeTab.navigate(to: activeTab.location ?? services.registry.homeDirectory) }
     }
 
     private func wireControls() {
-        quickAccessBar.onSelect = { [weak self] entry in
-            guard let self else { return }
-            host?.panelRequestsActivation(self)
-            Task { await self.activeTab.navigate(toAddress: entry.path) }
-        }
         tabBar.onSelect = { [weak self] id in self?.selectTab(id: id) }
         tabBar.onClose = { [weak self] id in self?.closeTab(id: id) }
         tabBar.onNewTab = { [weak self] in self?.newTab() }
@@ -99,8 +92,14 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         pathBar.onHistory = { [weak self] anchor in self?.showHistoryMenu(from: anchor) }
     }
 
-    func quickAccessDidChange() {
-        quickAccessBar.update(entries: services.quickAccess.entries)
+    /// Opens `address` in the active tab and gives this panel the keyboard (quick-access bar,
+    /// Favorites menu).
+    func go(toAddress address: String) {
+        host?.panelRequestsActivation(self)
+        Task {
+            await activeTab.navigate(toAddress: address)
+            fileList.focus()
+        }
     }
 
     func focusFileList() { fileList.focus() }
@@ -253,25 +252,66 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         }
     }
 
+    /// Cmd+D: the commonly used folders, the user's own folders, then adding or removing the
+    /// current folder. The current folder is checked wherever it appears.
     private func showFavoritesMenu() {
         let menu = NSMenu()
+        let current = activeTab.location
+        let currentPath = current?.localURL?.path(percentEncoded: false).trimmingSuffix("/")
+        let currentAddress = current?.externalAddress
+
         for entry in services.quickAccess.entries {
-            let item = NSMenuItem(title: entry.name, action: #selector(favoriteChosen(_:)), keyEquivalent: "")
-            item.image = NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil)
-            item.target = self
-            item.representedObject = entry.path
-            item.toolTip = entry.path
+            let item = favoritesItem(title: entry.name, address: entry.path, symbol: entry.symbol)
+            item.state = entry.path.trimmingSuffix("/") == currentPath ? .on : .off
             menu.addItem(item)
+        }
+
+        let favorites = services.favorites.folders
+        if !favorites.isEmpty {
+            menu.addItem(.separator())
+            for favorite in favorites {
+                let item = favoritesItem(title: favorite.name, address: favorite.address, symbol: "star")
+                item.state = currentAddress.map { FavoriteFolders(folders: [favorite]).contains(address: $0) } == true ? .on : .off
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        if let current {
+            let included = services.favorites.contains(address: current.externalAddress)
+            let name = current.name.isEmpty ? current.externalAddress : current.name
+            let toggle = NSMenuItem(title: included ? "Remove “\(name)” from Favorites" : "Add “\(name)” to Favorites",
+                                    action: #selector(toggleCurrentFavorite(_:)), keyEquivalent: "")
+            toggle.image = NSImage(systemSymbolName: included ? "minus.circle" : "plus.circle", accessibilityDescription: nil)
+            toggle.target = self
+            toggle.representedObject = !included
+            menu.addItem(toggle)
+        } else {
+            // An expansion (Cmd+B) has no single folder to add.
+            let none = NSMenuItem(title: "Add Current Folder to Favorites", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
         }
         menu.popUp(positioning: menu.items.first, at: NSPoint(x: 8, y: pathBar.bounds.maxY), in: pathBar)
     }
 
+    private func favoritesItem(title: String, address: String, symbol: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(favoriteChosen(_:)), keyEquivalent: "")
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        item.target = self
+        item.representedObject = address
+        item.toolTip = address
+        return item
+    }
+
     @objc private func favoriteChosen(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String else { return }
-        Task {
-            await activeTab.navigate(toAddress: path)
-            fileList.focus()
-        }
+        guard let address = sender.representedObject as? String else { return }
+        go(toAddress: address)
+    }
+
+    @objc private func toggleCurrentFavorite(_ sender: NSMenuItem) {
+        guard let include = sender.representedObject as? Bool, let current = activeTab.location else { return }
+        services.setFavorite(current, included: include)
     }
 
     // MARK: - FileListDelegate

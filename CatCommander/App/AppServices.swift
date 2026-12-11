@@ -6,6 +6,9 @@ import CatCore
 final class AppServices {
     let registry: ProviderRegistry
     let quickAccess: QuickAccessModel
+    /// The user's own folders in the Favorites menu (Cmd+D), saved in favorites.json.
+    private(set) var favorites = FavoriteFolders()
+    private let favoritesFile = ConfigLocation.resolve().directory.appending(path: "favorites.json")
     let router: CommandRouter
     private(set) var keymap = Keymap()
     /// Shows a non-blocking message in the main window.
@@ -17,6 +20,31 @@ final class AppServices {
         self.registry = registry
         self.router = router
         self.quickAccess = QuickAccessModel(registry: registry)
+        do {
+            favorites = try FavoriteFolders.load(from: favoritesFile)
+        } catch {
+            Log.config.error("Cannot read \(self.favoritesFile.path(percentEncoded: false), privacy: .public): \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// Adds or removes a favorite folder and saves the list.
+    func setFavorite(_ location: ResourceRef, included: Bool) {
+        let address = location.externalAddress
+        var updated = favorites
+        if included {
+            // An archive's root ("a.zip!/") is named after the archive.
+            let bare = address.hasSuffix("!/") ? String(address.dropLast(2)) : address
+            updated.add(address: address, name: VirtualPath.lastComponent(bare))
+        } else {
+            updated.remove(address: address)
+        }
+        guard updated != favorites else { return }
+        do {
+            try updated.save(to: favoritesFile)
+            favorites = updated
+        } catch {
+            notify("Cannot save favorites: \(error.localizedDescription)")
+        }
     }
 
     func apply(_ config: AppConfig) {
