@@ -310,7 +310,8 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         .expandCurrentFolder, .toggleViewMode, .toggleHiddenFiles, .refresh,
     ]
 
-    private static func symbol(for command: Command) -> String {
+    /// A toggle's icon shows its current state: hidden files shown (eye) or not (eye.slash).
+    static func symbol(for command: Command, checked: Bool = false) -> String {
         switch command {
         case .goBackInHistory: "chevron.left"
         case .goForwardInHistory: "chevron.right"
@@ -325,7 +326,7 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         case .openBatchRename: "character.cursor.ibeam"
         case .expandCurrentFolder: "list.bullet.indent"
         case .toggleViewMode: "list.triangle"
-        case .toggleHiddenFiles: "eye"
+        case .toggleHiddenFiles: checked ? "eye" : "eye.slash"
         case .refresh: "arrow.clockwise"
         default: "questionmark"
         }
@@ -357,7 +358,8 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         item.label = command.title
         item.paletteLabel = command.title
         item.toolTip = command.title + services.shortcutHint(for: command)
-        item.image = NSImage(systemSymbolName: Self.symbol(for: command), accessibilityDescription: command.title)
+        item.image = NSImage(systemSymbolName: Self.symbol(for: command, checked: services.router.isChecked(command)),
+                             accessibilityDescription: command.title)
         item.target = services.router
         item.action = #selector(CommandRouter.performCommand(_:))
         item.isBordered = true
@@ -365,9 +367,9 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     }
 }
 
-/// Split view of the two panels plus the notice banner overlay.
+/// The window's content: the quick-access bar across the top, the two panels below it, and the
+/// notice banner overlay.
 @MainActor
-/// The window's content: the quick-access bar across the top, the two panels below it.
 final class MainContentViewController: NSViewController {
     let banner = NoticeBanner()
     let quickAccessBar = QuickAccessBar()

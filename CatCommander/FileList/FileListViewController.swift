@@ -37,7 +37,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         return formatter
     }()
 
@@ -82,6 +82,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         outlineView.autosaveName = "FileList.\(side == .left ? "left" : "right")"
         outlineView.autosaveTableColumns = true
+        // The full timestamp needs its width; a narrower one saved earlier would cut it off.
+        if let modified = outlineView.tableColumn(withIdentifier: FileColumn.modified.identifier) {
+            modified.minWidth = FileColumn.modified.width
+            modified.width = max(modified.width, FileColumn.modified.width)
+        }
         outlineView.dataSource = self
         outlineView.delegate = self
         outlineView.target = self

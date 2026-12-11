@@ -55,7 +55,7 @@ enum FileColumn: String, CaseIterable {
         case .name: 260
         case .ext: 50
         case .size: 80
-        case .modified: 125
+        case .modified: 145
         case .permissions: 90
         case .path: 200
         }

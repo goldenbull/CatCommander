@@ -48,17 +48,30 @@ final class CommandRouter: NSObject, NSMenuItemValidation, NSToolbarItemValidati
         perform(command)
     }
 
+    func isChecked(_ command: Command) -> Bool {
+        (appHandler?.isChecked(command) ?? false) || (windowHandler?.isChecked(command) ?? false)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let command = Self.command(from: menuItem) else { return false }
-        let checked = (appHandler?.isChecked(command) ?? false) || (windowHandler?.isChecked(command) ?? false)
-        menuItem.state = checked ? .on : .off
+        menuItem.state = isChecked(command) ? .on : .off
         return canPerform(command)
     }
 
+    /// Toolbar items are validated after every event, which keeps toggle icons current too
+    /// (switching panels or tabs changes which state they show).
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         guard let command = Command(rawValue: item.itemIdentifier.rawValue) else { return false }
+        let symbol = MainWindowController.symbol(for: command, checked: isChecked(command))
+        if toolbarSymbols[item.itemIdentifier] != symbol {
+            toolbarSymbols[item.itemIdentifier] = symbol
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: command.title)
+        }
         return canPerform(command)
     }
+
+    /// The symbol each toolbar item shows, so validation only swaps images that changed.
+    private var toolbarSymbols: [NSToolbarItem.Identifier: String] = [:]
 
     static func command(from sender: Any?) -> Command? {
         if let item = sender as? NSMenuItem, let raw = item.representedObject as? String { return Command(rawValue: raw) }
