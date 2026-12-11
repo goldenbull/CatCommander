@@ -1,0 +1,326 @@
+import AppKit
+import CatCore
+
+enum PanelSide {
+    case left, right
+}
+
+@MainActor
+protocol PanelHost: AnyObject {
+    /// The user acted on this panel through a control that doesn't take focus (quick-access
+    /// buttons, tab headers): make it the active panel and focus its list.
+    func panelRequestsActivation(_ panel: PanelViewController)
+}
+
+/// One side of the dual-panel window: quick-access bar, tab bar, path bar, file list, status bar.
+@MainActor
+final class PanelViewController: NSViewController, CommandHandler, FileListDelegate {
+    let side: PanelSide
+    private let services: AppServices
+    weak var host: PanelHost?
+
+    private(set) var tabs: [TabModel] = []
+    private(set) var activeTab: TabModel!
+
+    private let quickAccessBar = QuickAccessBar()
+    private let tabBar = TabBarView()
+    let pathBar = PathBarView()
+    let fileList = FileListViewController()
+    private let statusBar = StatusBarView()
+    private var folderPopover: NSPopover?
+
+    var isActive = false {
+        didSet { pathBar.isActive = isActive }
+    }
+
+    init(side: PanelSide, services: AppServices, initialLocation: ResourceRef) {
+        self.side = side
+        self.services = services
+        super.init(nibName: nil, bundle: nil)
+        let tab = makeTab(location: initialLocation)
+        tabs = [tab]
+        activeTab = tab
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func loadView() {
+        let separators = (0..<2).map { _ in NSBox() }
+        separators.forEach { $0.boxType = .separator }
+
+        addChild(fileList)
+        fileList.delegate = self
+        let stack = NSStackView(views: [quickAccessBar, tabBar, pathBar, separators[0], fileList.view, separators[1], statusBar])
+        stack.orientation = .vertical
+        stack.spacing = 0
+        stack.alignment = .leading
+        stack.distribution = .fill
+        for view in stack.arrangedSubviews {
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        fileList.view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        stack.frame = NSRect(x: 0, y: 0, width: 600, height: 700)
+        view = stack
+
+        wireControls()
+        quickAccessBar.update(entries: services.quickAccess.entries)
+        showActiveTab()
+        Task { await activeTab.navigate(to: activeTab.location ?? services.registry.homeDirectory) }
+    }
+
+    private func wireControls() {
+        quickAccessBar.onSelect = { [weak self] entry in
+            guard let self else { return }
+            host?.panelRequestsActivation(self)
+            Task { await self.activeTab.navigate(toAddress: entry.path) }
+        }
+        tabBar.onSelect = { [weak self] id in self?.selectTab(id: id) }
+        tabBar.onClose = { [weak self] id in self?.closeTab(id: id) }
+        tabBar.onNewTab = { [weak self] in self?.newTab() }
+        pathBar.onSubmit = { [weak self] text in
+            guard let self else { return }
+            Task {
+                if await self.activeTab.navigate(toAddress: text) { self.fileList.focus() }
+            }
+        }
+        pathBar.onCancel = { [weak self] in self?.fileList.focus() }
+        pathBar.onBrowse = { [weak self] anchor in self?.showFolderBrowser(from: anchor) }
+        pathBar.onHistory = { [weak self] anchor in self?.showHistoryMenu(from: anchor) }
+    }
+
+    func quickAccessDidChange() {
+        quickAccessBar.update(entries: services.quickAccess.entries)
+    }
+
+    func focusFileList() { fileList.focus() }
+
+    /// Whether `responder` lives inside this panel (used to track the active panel on clicks).
+    func contains(_ responder: NSResponder?) -> Bool {
+        var current = responder
+        while let view = current as? NSView {
+            if view === self.view { return true }
+            current = view.superview
+        }
+        // The address field's editor is a window-owned NSTextView whose delegate is the field.
+        if let textView = responder as? NSTextView, let field = textView.delegate as? NSView {
+            return contains(field)
+        }
+        return false
+    }
+
+    // MARK: - Tabs
+
+    private func makeTab(location: ResourceRef) -> TabModel {
+        let tab = TabModel(services: services, location: location)
+        tab.onChange = { [weak self] tab, change in self?.tabDidChange(tab, change) }
+        return tab
+    }
+
+    private func tabDidChange(_ tab: TabModel, _ change: TabModel.Change) {
+        updateTabBar()
+        guard tab === activeTab else { return }
+        pathBar.show(address: tab.address)
+        statusBar.update(tab: tab)
+        fileList.tabDidChange(change)
+    }
+
+    private func updateTabBar() {
+        tabBar.update(items: tabs.map { TabBarView.Item(id: $0.id, title: $0.title, tooltip: $0.address) }, activeID: activeTab.id)
+    }
+
+    private func showActiveTab() {
+        updateTabBar()
+        pathBar.show(address: activeTab.address)
+        statusBar.update(tab: activeTab)
+        fileList.tab = activeTab
+    }
+
+    @discardableResult
+    func openTab(location: ResourceRef, select: ResourceRef? = nil, activate: Bool = true) -> TabModel {
+        let tab = makeTab(location: location)
+        tabs.insert(tab, at: (tabs.firstIndex { $0 === activeTab } ?? tabs.count - 1) + 1)
+        if activate {
+            activeTab = tab
+            showActiveTab()
+        } else {
+            updateTabBar()
+        }
+        Task { await tab.navigate(to: location, select: select) }
+        return tab
+    }
+
+    func newTab() {
+        openTab(location: activeTab.location ?? services.registry.homeDirectory)
+        host?.panelRequestsActivation(self)
+    }
+
+    func selectTab(id: UUID) {
+        guard let tab = tabs.first(where: { $0.id == id }) else { return }
+        if tab !== activeTab {
+            activeTab = tab
+            showActiveTab()
+        }
+        host?.panelRequestsActivation(self)
+    }
+
+    /// A panel always keeps one tab: closing the last one resets it to the home folder.
+    func closeTab(id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if tabs.count == 1 {
+            Task { await tabs[0].navigate(to: services.registry.homeDirectory) }
+            return
+        }
+        let closing = tabs.remove(at: index)
+        _ = closing.cancelLoading()
+        if closing === activeTab {
+            activeTab = tabs[max(0, index - 1)]
+            showActiveTab()
+        } else {
+            updateTabBar()
+        }
+    }
+
+    private func cycleTab(by offset: Int) {
+        guard let index = tabs.firstIndex(where: { $0 === activeTab }), tabs.count > 1 else { return }
+        activeTab = tabs[(index + offset + tabs.count) % tabs.count]
+        showActiveTab()
+        fileList.focus()
+    }
+
+    // MARK: - Popups
+
+    private func showFolderBrowser(from anchor: NSView) {
+        host?.panelRequestsActivation(self)
+        let start = activeTab.location?.localURL?.path(percentEncoded: false) ?? services.registry.homeDirectory.path
+        let controller = FolderBrowserController(startPath: start, showHidden: activeTab.showHidden)
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = controller
+        controller.onChoose = { [weak self, weak popover] path in
+            popover?.close()
+            guard let self else { return }
+            Task {
+                await self.activeTab.navigate(toAddress: path)
+                self.fileList.focus()
+            }
+        }
+        folderPopover = popover
+        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+    }
+
+    private func showHistoryMenu(from anchor: NSView) {
+        let menu = NSMenu()
+        for address in activeTab.history.recent {
+            let item = NSMenuItem(title: address, action: #selector(historyItemChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = address
+            item.state = address == activeTab.address ? .on : .off
+            menu.addItem(item)
+        }
+        if menu.items.isEmpty {
+            menu.addItem(withTitle: "No Recent Folders", action: nil, keyEquivalent: "").isEnabled = false
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: anchor.bounds.maxY + 4), in: anchor)
+    }
+
+    @objc private func historyItemChosen(_ sender: NSMenuItem) {
+        guard let address = sender.representedObject as? String else { return }
+        Task {
+            await activeTab.navigate(toAddress: address)
+            fileList.focus()
+        }
+    }
+
+    private func showFavoritesMenu() {
+        let menu = NSMenu()
+        for entry in services.quickAccess.entries {
+            let item = NSMenuItem(title: entry.name, action: #selector(favoriteChosen(_:)), keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: entry.symbol, accessibilityDescription: nil)
+            item.target = self
+            item.representedObject = entry.path
+            item.toolTip = entry.path
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: menu.items.first, at: NSPoint(x: 8, y: pathBar.bounds.maxY), in: pathBar)
+    }
+
+    @objc private func favoriteChosen(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        Task {
+            await activeTab.navigate(toAddress: path)
+            fileList.focus()
+        }
+    }
+
+    // MARK: - FileListDelegate
+
+    func fileListOpenInNewTab(_ location: ResourceRef) {
+        openTab(location: location)
+    }
+
+    // MARK: - CommandHandler
+
+    private static let panelCommands: Set<Command> = [
+        .newTab, .closeTab, .switchTabInSamePanel, .switchTabInSamePanelBackwards, .focusPathBar, .showFavorites,
+        .goHome, .refresh, .goBackInHistory, .goForwardInHistory, .toggleHiddenFiles, .toggleViewMode,
+        .sortByName, .sortByExtension, .sortBySize, .sortByDate,
+    ]
+
+    func canPerform(_ command: Command) -> Bool {
+        guard Self.panelCommands.contains(command) else { return fileList.canPerform(command) }
+        switch command {
+        case .switchTabInSamePanel, .switchTabInSamePanelBackwards: return tabs.count > 1
+        case .goBackInHistory: return activeTab.canGoBackInHistory
+        case .goForwardInHistory: return activeTab.canGoForwardInHistory
+        case .toggleViewMode: return !activeTab.isExpanded && activeTab.location?.provider.supportsTreeMode == true
+        default: return true
+        }
+    }
+
+    func isChecked(_ command: Command) -> Bool {
+        switch command {
+        case .toggleHiddenFiles: activeTab.showHidden
+        case .toggleViewMode: activeTab.viewMode == .tree
+        case .sortByName: activeTab.sortOrder.key == .name
+        case .sortByExtension: activeTab.sortOrder.key == .ext
+        case .sortBySize: activeTab.sortOrder.key == .size
+        case .sortByDate: activeTab.sortOrder.key == .modified
+        default: fileList.isChecked(command)
+        }
+    }
+
+    func perform(_ command: Command) -> Bool {
+        guard Self.panelCommands.contains(command) else { return fileList.perform(command) }
+        guard canPerform(command) else { return false }
+        let tab = activeTab!
+        switch command {
+        case .newTab: newTab()
+        case .closeTab: closeTab(id: tab.id)
+        case .switchTabInSamePanel: cycleTab(by: 1)
+        case .switchTabInSamePanelBackwards: cycleTab(by: -1)
+        case .focusPathBar: pathBar.beginEditing()
+        case .showFavorites: showFavoritesMenu()
+        case .goHome: Task { await tab.navigate(to: services.registry.homeDirectory) }
+        case .refresh: Task { await tab.refresh() }
+        case .goBackInHistory: Task { await tab.goBackInHistory() }
+        case .goForwardInHistory: Task { await tab.goForwardInHistory() }
+        case .toggleHiddenFiles: tab.showHidden.toggle()
+        case .toggleViewMode: tab.viewMode = tab.viewMode == .list ? .tree : .list
+        case .sortByName: sort(by: .name)
+        case .sortByExtension: sort(by: .ext)
+        case .sortBySize: sort(by: .size)
+        case .sortByDate: sort(by: .modified)
+        default: return false
+        }
+        return true
+    }
+
+    /// Same key again flips the direction (TC behaviour).
+    func sort(by key: SortKey) {
+        let current = activeTab.sortOrder
+        activeTab.sortOrder = current.key == key
+            ? SortOrder(key: key, ascending: !current.ascending)
+            : SortOrder(key: key, ascending: key == .name || key == .ext)
+    }
+}

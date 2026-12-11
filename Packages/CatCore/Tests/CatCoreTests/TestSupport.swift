@@ -66,11 +66,3 @@ final class MemoryProvider: FileSystemProvider, @unchecked Sendable {
         FileItem(name: VirtualPath.lastComponent(path), path: path, kind: .file, size: size)
     }
 }
-
-extension AsyncThrowingStream where Element == [ListingEntry] {
-    func collect() async throws -> [ListingEntry] {
-        var all: [ListingEntry] = []
-        for try await batch in self { all.append(contentsOf: batch) }
-        return all
-    }
-}

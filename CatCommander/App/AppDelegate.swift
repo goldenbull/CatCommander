@@ -5,9 +5,9 @@ import CatCore
 /// Also the app-level link of the command chain (config commands).
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
-    let registry = ProviderRegistry()
     let configManager = ConfigManager(location: .resolve())
     let router = CommandRouter()
+    private(set) lazy var services = AppServices(registry: ProviderRegistry(), router: router)
     private(set) lazy var keyDispatcher = KeyDispatcher(keymap: Keymap(), router: router)
     private var mainWindowController: MainWindowController?
 
@@ -18,13 +18,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
         // Ctrl+Tab would otherwise cycle native window tabs.
         NSWindow.allowsAutomaticWindowTabbing = false
 
-        let controller = MainWindowController(services: self)
+        let controller = MainWindowController(services: services)
         mainWindowController = controller
         router.windowHandler = controller
         keyDispatcher.mainWindow = controller.window
+        services.notify = { [weak controller] message in controller?.showNotice(message) }
 
-        configManager.onNotice = { [weak controller] message in controller?.showNotice(message) }
+        // Loads config.yaml and applies it (keymap, menus, quick access) through onChange.
         configManager.onChange = { [weak self] config in self?.apply(config) }
+        configManager.onNotice = { [weak self] message in self?.services.notify(message) }
         configManager.start()
 
         controller.showWindow(nil)
@@ -32,10 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
     }
 
     private func apply(_ config: AppConfig) {
-        let keymap = config.keymap
-        keyDispatcher.keymap = keymap
-        NSApp.mainMenu = MenuBuilder.build(keymap: keymap, router: router)
-        mainWindowController?.apply(config: config, keymap: keymap)
+        services.apply(config)
+        keyDispatcher.keymap = services.keymap
+        NSApp.mainMenu = MenuBuilder.build(keymap: services.keymap, router: router)
+        mainWindowController?.apply(config: config, keymap: services.keymap)
     }
 
     // Single-window app in the Total Commander tradition: closing the main window quits.

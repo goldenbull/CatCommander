@@ -174,3 +174,12 @@ public struct ExpandedListing: ListingSource {
         return BackNavigation(target: roots[0], select: nil)
     }
 }
+
+public extension AsyncThrowingStream where Element == [ListingEntry] {
+    /// Drains the stream into one array (directory listings yield a single batch anyway).
+    func collect() async throws -> [ListingEntry] {
+        var all: [ListingEntry] = []
+        for try await batch in self { all.append(contentsOf: batch) }
+        return all
+    }
+}
