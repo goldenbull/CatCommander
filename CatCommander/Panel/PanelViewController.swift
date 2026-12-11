@@ -122,7 +122,8 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         updateTabBar()
         guard tab === activeTab else { return }
         pathBar.show(address: tab.address)
-        statusBar.update(tab: tab)
+        // Streamed batches update the status through the file list's throttled refresh.
+        if change != .entriesAppended { updateStatus() }
         fileList.tabDidChange(change)
     }
 
@@ -133,7 +134,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     private func showActiveTab() {
         updateTabBar()
         pathBar.show(address: activeTab.address)
-        statusBar.update(tab: activeTab)
+        updateStatus()
         fileList.tab = activeTab
     }
 
@@ -261,7 +262,11 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     }
 
     func fileListStateDidChange() {
-        statusBar.update(tab: activeTab)
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        statusBar.update(tab: activeTab, marked: fileList.markedSummary)
     }
 
     // MARK: - CommandHandler

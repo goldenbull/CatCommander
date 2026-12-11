@@ -22,6 +22,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     let outlineView = FileOutlineView()
     private let scrollView = NSScrollView()
     private var nodes: [FileNode] = []
+    /// Every node built so far (top level and tree children), for O(1) cursor lookups.
+    private var nodeMap: [ResourceRef: FileNode] = [:]
+    private var appendRefreshPending = false
+    /// Grows when refreshing a huge streamed list gets slow, so the UI never falls behind.
+    private var appendRefreshInterval: TimeInterval = 0.4
     /// Set while the view itself pushes the tab's sort order into the header, so the header's
     /// change callback doesn't echo it back.
     private var applyingSortDescriptors = false
@@ -60,7 +65,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             if column == .size { tableColumn.headerCell.alignment = .right }
             outlineView.addTableColumn(tableColumn)
         }
-        outlineView.outlineTableColumn = nil
+        outlineView.outlineTableColumn = outlineView.tableColumn(withIdentifier: FileColumn.name.identifier)
         outlineView.indentationPerLevel = 0
         outlineView.style = .fullWidth
         outlineView.rowSizeStyle = .custom
@@ -105,12 +110,21 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         }
     }
 
-    /// Name is the flexible column: it takes whatever the fixed-width columns leave.
+    /// Name is the flexible column: it takes whatever the fixed-width columns leave. In an
+    /// expansion it shares that space with Path.
     private func fitNameColumn() {
-        guard let name = outlineView.tableColumn(withIdentifier: FileColumn.name.identifier) else { return }
-        let others = outlineView.tableColumns.filter { !$0.isHidden && $0 !== name }
-        let used = others.reduce(0) { $0 + $1.width } + outlineView.intercellSpacing.width * CGFloat(others.count + 1)
-        name.width = max(name.minWidth, scrollView.contentView.bounds.width - used - 2)
+        guard let name = outlineView.tableColumn(withIdentifier: FileColumn.name.identifier),
+              let path = outlineView.tableColumn(withIdentifier: FileColumn.path.identifier) else { return }
+        let fixed = outlineView.tableColumns.filter { !$0.isHidden && $0 !== name && $0 !== path }
+        let visibleCount = fixed.count + (path.isHidden ? 1 : 2)
+        let available = scrollView.contentView.bounds.width - fixed.reduce(0) { $0 + $1.width }
+            - outlineView.intercellSpacing.width * CGFloat(visibleCount) - 2
+        if path.isHidden {
+            name.width = max(name.minWidth, available)
+        } else {
+            name.width = max(120, available * 0.55)
+            path.width = max(path.minWidth, available - name.width)
+        }
     }
 
     // MARK: - Tab state
@@ -121,24 +135,43 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .listingChanged:
             reload()
         case .entriesAppended:
-            // Keep the cursor on the same item and don't scroll: the user may be browsing
-            // the first results while the scan continues.
-            let cursor = currentEntry?.resource
-            rebuildNodes()
-            outlineView.reloadData()
-            select(resource: cursor, scroll: false)
-            if outlineView.selectedRow < 0 { selectRow(0, scroll: false) }
+            // Batches arrive every 100 ms; redrawing a list of 100k rows that often would starve
+            // the main thread, so coalesce.
+            if !appendRefreshPending {
+                appendRefreshPending = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + appendRefreshInterval) { [weak self] in
+                    MainActor.assumeIsolated { self?.applyAppendedEntries() }
+                }
+            }
+            return
         case .displayOptionsChanged:
             let cursor = currentEntry?.resource ?? tab.cursor
             updateColumns()
             rebuildNodes()
             outlineView.reloadData()
+            restoreExpansion(of: nodes)
             select(resource: cursor, scroll: true)
             if outlineView.selectedRow < 0 { selectRow(0, scroll: true) }
         case .loadingFinished:
-            break
+            applyAppendedEntries()
         }
         delegate?.fileListStateDidChange()
+    }
+
+    /// Shows rows added by a streaming expansion, keeping the cursor on the same item without
+    /// scrolling: the user may be browsing the first results while the scan continues.
+    private func applyAppendedEntries() {
+        guard appendRefreshPending else { return }
+        appendRefreshPending = false
+        guard tab?.isExpanded == true else { return }
+        let started = Date()
+        let cursor = currentEntry?.resource
+        rebuildNodes(reusing: true)
+        outlineView.reloadData()
+        select(resource: cursor, scroll: false)
+        if outlineView.selectedRow < 0 { selectRow(0, scroll: false) }
+        delegate?.fileListStateDidChange()
+        appendRefreshInterval = max(0.4, Date().timeIntervalSince(started) * 5)
     }
 
     private func saveViewState() {
@@ -158,6 +191,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         rebuildNodes()
         outlineView.deselectAll(nil)
         outlineView.reloadData()
+        restoreExpansion(of: nodes)
 
         if let pending {
             select(resource: pending, scroll: true)
@@ -173,12 +207,30 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         }
     }
 
-    private func rebuildNodes() {
-        nodes = (tab?.visibleEntries ?? []).map(FileNode.init)
+    /// `reusing` keeps existing node objects (streamed appends); otherwise nodes start fresh so
+    /// tree children are rebuilt with the current sort and hidden-file settings.
+    private func rebuildNodes(reusing: Bool = false) {
+        if !reusing {
+            appendRefreshPending = false
+            appendRefreshInterval = 0.4
+        }
+        let previous = reusing ? nodeMap : [:]
+        let entries = tab?.visibleEntries ?? []
+        nodeMap = Dictionary(minimumCapacity: entries.count)
+        nodes = entries.map { entry in
+            let node = previous[entry.resource] ?? FileNode(entry: entry)
+            nodeMap[entry.resource] = node
+            return node
+        }
     }
 
     private func updateColumns() {
         guard let tab else { return }
+        // List mode is the same outline with nothing expandable and no indentation.
+        let indentation: CGFloat = tab.viewMode == .tree && !tab.isExpanded ? 14 : 0
+        if outlineView.indentationPerLevel != indentation {
+            outlineView.indentationPerLevel = indentation
+        }
         if let path = outlineView.tableColumn(withIdentifier: FileColumn.path.identifier), path.isHidden == tab.isExpanded {
             path.isHidden = !tab.isExpanded
             if didFitColumns { fitNameColumn() }
@@ -215,10 +267,8 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     }
 
     private func row(for resource: ResourceRef) -> Int {
-        for row in 0..<outlineView.numberOfRows {
-            if let node = outlineView.item(atRow: row) as? FileNode, node.entry.resource == resource { return row }
-        }
-        return -1
+        guard let node = nodeMap[resource] else { return -1 }
+        return outlineView.row(forItem: node)
     }
 
     private var rowsPerPage: Int {
@@ -229,19 +279,34 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     var targetEntries: [ListingEntry] {
         guard let tab else { return [] }
         if !tab.marks.isEmpty {
-            return tab.visibleEntries.filter { tab.marks.contains($0.resource) }
+            return rowNodes.map(\.entry).filter { tab.marks.contains($0.resource) }
         }
         return currentEntry.map { [$0] } ?? []
     }
 
+    /// Every displayed file row, top level and opened tree nodes alike.
+    private var rowNodes: [FileNode] {
+        (0..<outlineView.numberOfRows).compactMap { outlineView.item(atRow: $0) as? FileNode }
+    }
+
     // MARK: - Marks
+
+    /// Totals over the marked rows, for the status bar.
+    var markedSummary: EntrySummary {
+        var summary = EntrySummary()
+        for resource in tab?.marks ?? [] {
+            if let node = nodeMap[resource] { summary.add(node.entry.item) }
+        }
+        return summary
+    }
 
     private func setMarked(_ marked: Bool, _ resources: some Sequence<ResourceRef>) {
         guard let tab else { return }
         for resource in resources {
             if marked { tab.marks.insert(resource) } else { tab.marks.remove(resource) }
         }
-        outlineView.reloadData(forRowIndexes: IndexSet(integersIn: 0..<outlineView.numberOfRows),
+        let visible = outlineView.rows(in: outlineView.visibleRect)
+        outlineView.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
                                columnIndexes: IndexSet(integersIn: 0..<outlineView.numberOfColumns))
         delegate?.fileListStateDidChange()
     }
@@ -342,6 +407,10 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             return entry?.item.isDirectoryLike == true || tab.location != nil
         case .copyContainerPath:
             return true
+        case .expandCurrentFolder:
+            return tab.location != nil
+        case .expandSelectedFolders:
+            return targetEntries.contains { $0.item.kind == .directory }
         default:
             return false
         }
@@ -352,7 +421,15 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         let current = outlineView.selectedRow
         switch command {
         case .goIntoCurrentFolder:
-            if let entry = currentEntry { open(entry) }
+            if isArrowKeyInTree(right: true), let node = currentNode {
+                expandOrStepIn(node)
+            } else if let entry = currentEntry {
+                open(entry)
+            }
+        case .expandCurrentFolder:
+            if let location = tab.location { tab.expand(roots: [location]) }
+        case .expandSelectedFolders:
+            tab.expand(roots: targetEntries.filter { $0.item.kind == .directory }.map(\.resource))
         case .enterItem:
             if let entry = currentEntry { enter(entry) }
         case .openWithDefaultApp:
@@ -360,7 +437,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .revealInFinder:
             NSWorkspace.shared.activateFileViewerSelecting(targetEntries.compactMap { $0.resource.localURL })
         case .goBackToParentFolder:
-            let entry = currentEntry
+            if isArrowKeyInTree(right: false), let node = currentNode, collapseOrStepOut(node) {
+                break
+            }
+            // From a nested tree row, "up" means the listed folder's parent, as from the top level.
+            let entry = currentNode.flatMap { outlineView.level(forItem: $0) == 0 ? $0.entry : nil }
             Task { await tab.goBack(from: entry) }
         case .gotoFirstItem: selectRow(0, scroll: true)
         case .gotoLastItem: selectRow(outlineView.numberOfRows - 1, scroll: true)
@@ -373,9 +454,9 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             toggleMarkAtCursor()
             selectRow(current - 1, scroll: true)
         case .selectAll:
-            setMarked(true, nodes.map(\.entry.resource))
+            setMarked(true, rowNodes.map(\.entry.resource))
         case .reverseSelection:
-            let all = Set(nodes.map(\.entry.resource))
+            let all = Set(rowNodes.map(\.entry.resource))
             let marked = tab.marks
             tab.marks = all.subtracting(marked)
             setMarked(true, [])
@@ -399,6 +480,105 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             return false
         }
         return true
+    }
+
+    // MARK: - Tree mode
+
+    /// In tree mode Left/Right open and close nodes, as in every tree view; Enter and Backspace
+    /// keep navigating. Both keys run the same commands, so look at the key itself.
+    private func isArrowKeyInTree(right: Bool) -> Bool {
+        guard tab?.viewMode == .tree, let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+        return event.keyCode == (right ? 124 : 123)
+    }
+
+    private func expandOrStepIn(_ node: FileNode) {
+        guard node.canHaveChildren else {
+            if let entry = currentEntry { open(entry) }
+            return
+        }
+        if outlineView.isItemExpanded(node) {
+            if let first = node.children?.first { selectRow(outlineView.row(forItem: first), scroll: true) }
+        } else {
+            outlineView.expandItem(node)
+        }
+    }
+
+    /// Collapses an open node or moves to the parent row; false at the top level (the caller
+    /// then goes to the parent folder).
+    private func collapseOrStepOut(_ node: FileNode) -> Bool {
+        if outlineView.isItemExpanded(node) {
+            outlineView.collapseItem(node)
+            return true
+        }
+        if let parent = outlineView.parent(forItem: node) {
+            selectRow(outlineView.row(forItem: parent), scroll: true)
+            return true
+        }
+        return false
+    }
+
+    func outlineViewItemWillExpand(_ notification: Notification) {
+        guard let node = notification.userInfo?["NSObject"] as? FileNode, let tab else { return }
+        tab.expandedNodes.insert(node.entry.resource)
+        guard node.children == nil, !node.isLoading else { return }
+        if let cached = tab.treeChildren[node.entry.resource] {
+            node.children = childNodes(of: node, items: cached)
+            return
+        }
+        node.isLoading = true
+        let resource = node.entry.resource
+        Task { [weak self, weak node] in
+            let result: Result<[FileItem], Error>
+            do { result = .success(try await resource.provider.list(resource.path)) } catch { result = .failure(error) }
+            guard let self, let node, let tab = self.tab else { return }
+            node.isLoading = false
+            switch result {
+            case .success(let items):
+                tab.treeChildren[resource] = items
+                node.children = self.childNodes(of: node, items: items)
+            case .failure(let error):
+                node.children = []
+                tab.expandedNodes.remove(resource)
+                self.services.notify("Cannot open \(resource.externalAddress): \(error.localizedDescription)")
+            }
+            // The node may have been replaced by a rebuild meanwhile; then there's nothing to show.
+            guard self.outlineView.row(forItem: node) >= 0 else { return }
+            let cursor = self.currentEntry?.resource
+            self.outlineView.reloadItem(node, reloadChildren: true)
+            self.restoreExpansion(of: node.children ?? [])
+            self.select(resource: cursor, scroll: false)
+        }
+    }
+
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard let node = notification.userInfo?["NSObject"] as? FileNode, !isRestoringExpansion else { return }
+        tab?.expandedNodes.remove(node.entry.resource)
+    }
+
+    private func childNodes(of node: FileNode, items: [FileItem]) -> [FileNode] {
+        guard let tab else { return [] }
+        let parent = node.entry.resource
+        let entries = items
+            .filter { tab.showHidden || !$0.isHidden }
+            .map { ListingEntry(item: $0, provider: parent.provider, container: parent) }
+        return FileSorter.sort(entries, by: tab.sortOrder).map { entry in
+            let child = FileNode(entry: entry)
+            nodeMap[entry.resource] = child
+            return child
+        }
+    }
+
+    private var isRestoringExpansion = false
+
+    /// Re-opens the tab's expanded folders after a rebuild (sort, hidden toggle, tab switch).
+    private func restoreExpansion(of candidates: [FileNode]) {
+        guard let tab, tab.viewMode == .tree, !tab.isExpanded, !tab.expandedNodes.isEmpty else { return }
+        isRestoringExpansion = true
+        defer { isRestoringExpansion = false }
+        for node in candidates where tab.expandedNodes.contains(node.entry.resource) {
+            outlineView.expandItem(node)
+            if let children = node.children { restoreExpansion(of: children) }
+        }
     }
 
     // MARK: - Context menu
@@ -432,11 +612,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
         guard let node = item as? FileNode else { return nodes[index] }
-        return node.children?[index] ?? LoadingNode()
+        return node.children?[index] ?? node.placeholder
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        tab?.viewMode == .tree && (item as? FileNode)?.canHaveChildren == true
+        tab?.viewMode == .tree && tab?.isExpanded == false && (item as? FileNode)?.canHaveChildren == true
     }
 
     func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {

@@ -49,6 +49,9 @@ final class TabModel {
 
     /// Entries in display order, hidden files filtered as configured.
     private(set) var visibleEntries: [ListingEntry] = []
+    /// Totals over `visibleEntries`, kept incrementally for the status bar (expansions reach
+    /// hundreds of thousands of rows).
+    private(set) var summary = EntrySummary()
 
     // View state, owned by the file list.
     var cursor: ResourceRef?
@@ -57,6 +60,11 @@ final class TabModel {
     var expandedNodes: Set<ResourceRef> = []
     /// Item to put the cursor on once the listing loads ("back" selects the folder we came from).
     var pendingSelection: ResourceRef?
+    /// Tree mode: listed children per expanded folder (unfiltered, unsorted), kept while the
+    /// listing stays so collapsing/re-expanding or re-sorting doesn't hit the disk again.
+    var treeChildren: [ResourceRef: [FileItem]] = [:]
+    /// The directory an expansion was started from: history "back" returns there.
+    private var expansionOrigin: String?
 
     var onChange: ((TabModel, Change) -> Void)?
 
@@ -113,7 +121,9 @@ final class TabModel {
         navigationGeneration += 1
         let generation = navigationGeneration
         let target = ExpandedListing(roots: roots)
+        let origin = isExpanded ? expansionOrigin : address
         commit(target, entries: [], select: nil, history: .none)
+        expansionOrigin = origin
         isLoading = true
         loadTask = Task { [weak self] in
             do {
@@ -122,6 +132,7 @@ final class TabModel {
                     self.entries.append(contentsOf: batch)
                     let shown = self.showHidden ? batch : batch.filter { !$0.item.isHidden }
                     self.visibleEntries = FileSorter.merge(self.visibleEntries, with: shown, by: self.sortOrder)
+                    self.summary.add(shown)
                     self.notify(.entriesAppended)
                 }
             } catch {
@@ -161,6 +172,11 @@ final class TabModel {
     }
 
     func goBackInHistory() async {
+        // An expansion isn't a history entry: "back" just returns to where it started.
+        if isExpanded, let expansionOrigin {
+            await navigate(toAddress: expansionOrigin, history: .none)
+            return
+        }
         guard let target = history.goBack(from: address) else { return }
         await navigate(toAddress: target, history: .none)
     }
@@ -170,7 +186,7 @@ final class TabModel {
         await navigate(toAddress: target, history: .none)
     }
 
-    var canGoBackInHistory: Bool { !history.back.isEmpty }
+    var canGoBackInHistory: Bool { !history.back.isEmpty || (isExpanded && expansionOrigin != nil) }
     var canGoForwardInHistory: Bool { !history.forward.isEmpty }
 
     private func commit(_ newListing: any ListingSource, entries newEntries: [ListingEntry], select: ResourceRef?, history mode: HistoryMode) {
@@ -180,12 +196,18 @@ final class TabModel {
         let previous = listing
         listing = newListing
         entries = newEntries
-        // Marks never survive a listing change (TC convention); view state starts fresh.
-        marks = []
-        cursor = nil
-        scrollPosition = nil
-        expandedNodes = []
+        expansionOrigin = nil
+        treeChildren = [:]
         pendingSelection = select
+        // Refreshing the same folder keeps marks and open tree nodes; anything else starts
+        // fresh (marks never survive a directory change - TC convention).
+        let isRefresh = previous.kind == newListing.kind && previous.address == newListing.address
+        if !isRefresh {
+            marks = []
+            cursor = nil
+            scrollPosition = nil
+            expandedNodes = []
+        }
 
         if newListing.kind == .directory, newListing.location?.provider.tracksHistory == true {
             switch mode {
@@ -204,9 +226,31 @@ final class TabModel {
 
     private func rebuildDisplayed() {
         visibleEntries = FileSorter.sort(showHidden ? entries : entries.filter { !$0.item.isHidden }, by: sortOrder)
+        summary = EntrySummary()
+        summary.add(visibleEntries)
     }
 
     private func notify(_ change: Change) {
         onChange?(self, change)
+    }
+}
+
+/// File/folder counts and total file size of a set of rows.
+struct EntrySummary {
+    var files = 0
+    var folders = 0
+    var bytes: Int64 = 0
+
+    mutating func add(_ entries: some Sequence<ListingEntry>) {
+        for entry in entries { add(entry.item) }
+    }
+
+    mutating func add(_ item: FileItem) {
+        if item.isDirectoryLike {
+            folders += 1
+        } else {
+            files += 1
+            bytes += item.size ?? 0
+        }
     }
 }

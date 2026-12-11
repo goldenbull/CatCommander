@@ -31,19 +31,12 @@ final class StatusBarView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func update(tab: TabModel) {
-        let visible = tab.showHidden ? tab.entries : tab.entries.filter { !$0.item.isHidden }
-        let files = visible.filter { !$0.item.isDirectoryLike }
-        let folders = visible.count - files.count
-        let markedEntries = visible.filter { tab.marks.contains($0.resource) }
-        let markedFiles = markedEntries.filter { !$0.item.isDirectoryLike }
-        let totalSize = files.reduce(Int64(0)) { $0 + ($1.item.size ?? 0) }
-        let markedSize = markedFiles.reduce(Int64(0)) { $0 + ($1.item.size ?? 0) }
-
-        var text = "\(Self.size(markedSize)) / \(Self.size(totalSize)) in \(markedFiles.count) / \(files.count) files, "
-            + "\(markedEntries.count - markedFiles.count) / \(folders) folders"
+    func update(tab: TabModel, marked: EntrySummary) {
+        let total = tab.summary
+        var text = "\(Self.size(marked.bytes)) / \(Self.size(total.bytes)) in \(marked.files) / \(total.files) files, "
+            + "\(marked.folders) / \(total.folders) folders"
         if tab.isExpanded {
-            text = (tab.isLoading ? "Scanning… " : "") + "\(visible.count) items · " + text
+            text = (tab.isLoading ? "Scanning… " : "") + "\(total.files + total.folders) items · " + text
         }
         left.stringValue = text
         right.stringValue = Self.freeSpace(for: tab.location) ?? ""

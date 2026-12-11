@@ -9,14 +9,16 @@ final class FileNode {
     /// nil = not loaded yet (tree mode); list mode never uses it.
     var children: [FileNode]?
     var isLoading = false
+    /// The "Loading…" row; NSOutlineView needs the same object every time it asks.
+    lazy var placeholder = LoadingNode()
 
     init(entry: ListingEntry) {
         self.entry = entry
     }
 
-    var canHaveChildren: Bool {
-        entry.item.kind == .directory || (entry.item.kind == .symlink && entry.item.isDirectoryLike)
-    }
+    /// Tree mode opens real directories only: packages stay files (decision F) and symlinked
+    /// folders could loop.
+    var canHaveChildren: Bool { entry.item.kind == .directory }
 }
 
 /// Placeholder child shown while a tree node loads.

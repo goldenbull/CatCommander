@@ -34,24 +34,27 @@ public enum FileSorter {
         return order.ascending ? result == .orderedAscending : result == .orderedDescending
     }
 
-    /// Merges a new batch into an already sorted array: O(n) per batch instead of re-sorting
-    /// everything while an expansion streams in.
+    /// Merges a new batch into an already sorted array while an expansion streams in. Each new
+    /// row finds its place by binary search, then the result is assembled from slices: O(k log n)
+    /// comparisons per batch instead of re-sorting (or comparing against) everything.
     public static func merge(_ sorted: [ListingEntry], with batch: [ListingEntry], by order: FileSortOrder) -> [ListingEntry] {
         let incoming = sort(batch, by: order)
         guard !sorted.isEmpty else { return incoming }
         var result: [ListingEntry] = []
         result.reserveCapacity(sorted.count + incoming.count)
-        var i = 0, j = 0
-        while i < sorted.count, j < incoming.count {
-            // Ties keep existing rows first, so earlier rows never move.
-            if inOrder(incoming[j], sorted[i], order) {
-                result.append(incoming[j]); j += 1
-            } else {
-                result.append(sorted[i]); i += 1
+        var copied = 0
+        for entry in incoming {
+            // Upper bound: ties keep existing rows first, so earlier rows never move.
+            var low = copied, high = sorted.count
+            while low < high {
+                let mid = (low + high) / 2
+                if inOrder(entry, sorted[mid], order) { high = mid } else { low = mid + 1 }
             }
+            result.append(contentsOf: sorted[copied..<low])
+            result.append(entry)
+            copied = low
         }
-        result.append(contentsOf: sorted[i...])
-        result.append(contentsOf: incoming[j...])
+        result.append(contentsOf: sorted[copied...])
         return result
     }
 
