@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		CC0000000000000000000101 /* CatCore in Frameworks */ = {isa = PBXBuildFile; productRef = CC0000000000000000000102 /* CatCore */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		CC0000000000000000000004 /* CatCommander.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CatCommander.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -23,6 +27,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CC0000000000000000000101 /* CatCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -65,6 +70,7 @@
 			);
 			name = CatCommander;
 			packageProductDependencies = (
+				CC0000000000000000000102 /* CatCore */,
 			);
 			productName = CatCommander;
 			productReference = CC0000000000000000000004 /* CatCommander.app */;
@@ -94,6 +100,9 @@
 			);
 			mainGroup = CC0000000000000000000002;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				CC0000000000000000000103 /* XCLocalSwiftPackageReference "Packages/CatCore" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = CC0000000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -244,6 +253,20 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		CC0000000000000000000103 /* XCLocalSwiftPackageReference "Packages/CatCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/CatCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		CC0000000000000000000102 /* CatCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = CatCore;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = CC0000000000000000000001 /* Project object */;
 }

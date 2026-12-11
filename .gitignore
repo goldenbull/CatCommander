@@ -64,3 +64,6 @@ fastlane/test_output
 # Local build output (build-macos-app.sh, DerivedData)
 build/
 .DS_Store
+
+# Swift Package Manager working directories
+.swiftpm/
