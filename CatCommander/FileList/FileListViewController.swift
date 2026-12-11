@@ -4,55 +4,507 @@ import CatCore
 @MainActor
 protocol FileListDelegate: AnyObject {
     func fileListOpenInNewTab(_ location: ResourceRef)
+    /// Marks or cursor changed: refresh the status bar.
+    func fileListStateDidChange()
 }
 
 /// Shows the active tab of one panel. One instance per panel, shared by all of its tabs:
-/// switching tabs saves this view's state into the old TabModel and restores the new one's.
+/// switching tabs saves this view's state (cursor, scroll) into the old TabModel and restores
+/// the new one's.
 ///
-/// Placeholder until the outline-based list lands (M4): shows the item count only.
+/// The cursor is the outline view's (single) selected row; marks are a separate set in the tab
+/// and draw as red text, as in Total Commander.
 @MainActor
-final class FileListViewController: NSViewController, CommandHandler {
+final class FileListViewController: NSViewController, CommandHandler, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
     weak var delegate: FileListDelegate?
-    private let label = NSTextField(labelWithString: "")
+    private let services: AppServices
+    private let side: PanelSide
+    let outlineView = FileOutlineView()
+    private let scrollView = NSScrollView()
+    private var nodes: [FileNode] = []
+    /// Set while the view itself pushes the tab's sort order into the header, so the header's
+    /// change callback doesn't echo it back.
+    private var applyingSortDescriptors = false
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    init(services: AppServices, side: PanelSide) {
+        self.services = services
+        self.side = side
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     var tab: TabModel? {
-        didSet { reloadFromTab() }
+        willSet { saveViewState() }
+        didSet { reload() }
     }
+
+    // MARK: - View
 
     override func loadView() {
-        let view = FocusableView()
-        label.textColor = .secondaryLabelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-        ])
-        self.view = view
-    }
+        for column in FileColumn.allCases {
+            let tableColumn = NSTableColumn(identifier: column.identifier)
+            tableColumn.title = column.title
+            tableColumn.width = column.width
+            tableColumn.minWidth = 30
+            if let key = column.sortKey {
+                tableColumn.sortDescriptorPrototype = NSSortDescriptor(key: key.rawValue, ascending: key == .name || key == .ext || key == .path)
+            }
+            if column == .size { tableColumn.headerCell.alignment = .right }
+            outlineView.addTableColumn(tableColumn)
+        }
+        outlineView.outlineTableColumn = nil
+        outlineView.indentationPerLevel = 0
+        outlineView.style = .fullWidth
+        outlineView.rowSizeStyle = .custom
+        outlineView.rowHeight = 20
+        outlineView.intercellSpacing = NSSize(width: 6, height: 0)
+        outlineView.usesAlternatingRowBackgroundColors = true
+        outlineView.allowsMultipleSelection = false
+        outlineView.allowsEmptySelection = true
+        outlineView.allowsColumnReordering = true
+        outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        outlineView.autosaveName = "FileList.\(side == .left ? "left" : "right")"
+        outlineView.autosaveTableColumns = true
+        outlineView.dataSource = self
+        outlineView.delegate = self
+        outlineView.target = self
+        outlineView.doubleAction = #selector(doubleClicked)
 
-    var focusTarget: NSView { view }
+        let menu = NSMenu()
+        menu.delegate = self
+        outlineView.menu = menu
+
+        scrollView.documentView = outlineView
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.borderType = .noBorder
+        view = scrollView
+        reload()
+    }
 
     func focus() {
-        view.window?.makeFirstResponder(focusTarget)
+        view.window?.makeFirstResponder(outlineView)
     }
+
+    private var didFitColumns = false
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        if !didFitColumns, scrollView.contentView.bounds.width > 0 {
+            didFitColumns = true
+            fitNameColumn()
+        }
+    }
+
+    /// Name is the flexible column: it takes whatever the fixed-width columns leave.
+    private func fitNameColumn() {
+        guard let name = outlineView.tableColumn(withIdentifier: FileColumn.name.identifier) else { return }
+        let others = outlineView.tableColumns.filter { !$0.isHidden && $0 !== name }
+        let used = others.reduce(0) { $0 + $1.width } + outlineView.intercellSpacing.width * CGFloat(others.count + 1)
+        name.width = max(name.minWidth, scrollView.contentView.bounds.width - used - 2)
+    }
+
+    // MARK: - Tab state
 
     func tabDidChange(_ change: TabModel.Change) {
-        reloadFromTab()
-    }
-
-    private func reloadFromTab() {
         guard isViewLoaded, let tab else { return }
-        label.stringValue = "\(tab.visibleEntries.count) items in \(tab.address)"
+        switch change {
+        case .listingChanged:
+            reload()
+        case .entriesAppended:
+            // Keep the cursor on the same item and don't scroll: the user may be browsing
+            // the first results while the scan continues.
+            let cursor = currentEntry?.resource
+            rebuildNodes()
+            outlineView.reloadData()
+            select(resource: cursor, scroll: false)
+            if outlineView.selectedRow < 0 { selectRow(0, scroll: false) }
+        case .displayOptionsChanged:
+            let cursor = currentEntry?.resource ?? tab.cursor
+            updateColumns()
+            rebuildNodes()
+            outlineView.reloadData()
+            select(resource: cursor, scroll: true)
+            if outlineView.selectedRow < 0 { selectRow(0, scroll: true) }
+        case .loadingFinished:
+            break
+        }
+        delegate?.fileListStateDidChange()
     }
 
-    var currentEntry: ListingEntry? { nil }
+    private func saveViewState() {
+        guard isViewLoaded, let tab else { return }
+        tab.cursor = currentEntry?.resource
+        tab.scrollPosition = scrollView.contentView.bounds.origin
+    }
 
-    func canPerform(_ command: Command) -> Bool { false }
-    func perform(_ command: Command) -> Bool { false }
-}
+    /// Fills the view from the tab: a fresh listing puts the cursor on its pending selection
+    /// (e.g. the folder we came up from); a tab switch restores the saved cursor and scroll.
+    private func reload() {
+        guard isViewLoaded, let tab else { return }
+        // Read the saved state first: reloading fires selection callbacks that update the cursor.
+        let pending = tab.pendingSelection, savedCursor = tab.cursor, savedScroll = tab.scrollPosition
+        tab.pendingSelection = nil
+        updateColumns()
+        rebuildNodes()
+        outlineView.deselectAll(nil)
+        outlineView.reloadData()
 
-/// Plain view that can hold keyboard focus (placeholder for the file list).
-final class FocusableView: NSView {
-    override var acceptsFirstResponder: Bool { true }
+        if let pending {
+            select(resource: pending, scroll: true)
+            if outlineView.selectedRow < 0 { selectRow(0, scroll: true) }
+        } else if let scroll = savedScroll {
+            select(resource: savedCursor, scroll: false)
+            if outlineView.selectedRow < 0 { selectRow(0, scroll: false) }
+            scrollView.contentView.scroll(to: scroll)
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        } else {
+            select(resource: savedCursor, scroll: true)
+            if outlineView.selectedRow < 0 { selectRow(0, scroll: true) }
+        }
+    }
+
+    private func rebuildNodes() {
+        nodes = (tab?.visibleEntries ?? []).map(FileNode.init)
+    }
+
+    private func updateColumns() {
+        guard let tab else { return }
+        if let path = outlineView.tableColumn(withIdentifier: FileColumn.path.identifier), path.isHidden == tab.isExpanded {
+            path.isHidden = !tab.isExpanded
+            if didFitColumns { fitNameColumn() }
+        }
+        let order = tab.sortOrder
+        let descriptor = NSSortDescriptor(key: order.key.rawValue, ascending: order.ascending)
+        if outlineView.sortDescriptors.first != descriptor {
+            applyingSortDescriptors = true
+            outlineView.sortDescriptors = [descriptor]
+            applyingSortDescriptors = false
+        }
+    }
+
+    // MARK: - Cursor
+
+    var currentNode: FileNode? {
+        let row = outlineView.selectedRow
+        return row >= 0 ? outlineView.item(atRow: row) as? FileNode : nil
+    }
+
+    var currentEntry: ListingEntry? { currentNode?.entry }
+
+    private func selectRow(_ row: Int, scroll: Bool) {
+        guard outlineView.numberOfRows > 0 else { return }
+        let clamped = min(max(row, 0), outlineView.numberOfRows - 1)
+        outlineView.selectRowIndexes(IndexSet(integer: clamped), byExtendingSelection: false)
+        if scroll { outlineView.scrollRowToVisible(clamped) }
+    }
+
+    private func select(resource: ResourceRef?, scroll: Bool) {
+        guard let resource else { return }
+        let row = row(for: resource)
+        if row >= 0 { selectRow(row, scroll: scroll) }
+    }
+
+    private func row(for resource: ResourceRef) -> Int {
+        for row in 0..<outlineView.numberOfRows {
+            if let node = outlineView.item(atRow: row) as? FileNode, node.entry.resource == resource { return row }
+        }
+        return -1
+    }
+
+    private var rowsPerPage: Int {
+        max(1, Int(scrollView.contentView.bounds.height / (outlineView.rowHeight + outlineView.intercellSpacing.height)) - 1)
+    }
+
+    /// Marked entries, or the cursor's entry when nothing is marked (TC's rule for operations).
+    var targetEntries: [ListingEntry] {
+        guard let tab else { return [] }
+        if !tab.marks.isEmpty {
+            return tab.visibleEntries.filter { tab.marks.contains($0.resource) }
+        }
+        return currentEntry.map { [$0] } ?? []
+    }
+
+    // MARK: - Marks
+
+    private func setMarked(_ marked: Bool, _ resources: some Sequence<ResourceRef>) {
+        guard let tab else { return }
+        for resource in resources {
+            if marked { tab.marks.insert(resource) } else { tab.marks.remove(resource) }
+        }
+        outlineView.reloadData(forRowIndexes: IndexSet(integersIn: 0..<outlineView.numberOfRows),
+                               columnIndexes: IndexSet(integersIn: 0..<outlineView.numberOfColumns))
+        delegate?.fileListStateDidChange()
+    }
+
+    private func toggleMarkAtCursor() {
+        guard let tab, let entry = currentEntry else { return }
+        setMarked(!tab.marks.contains(entry.resource), [entry.resource])
+    }
+
+    // MARK: - Opening
+
+    @objc private func doubleClicked() {
+        guard outlineView.clickedRow >= 0 else { return }
+        _ = perform(.goIntoCurrentFolder)
+    }
+
+    /// Enter: folders are entered, containers (zip/7z) too; files and packages open with their
+    /// default app (decision F).
+    private func open(_ entry: ListingEntry) {
+        let item = entry.item
+        if item.isDirectoryLike {
+            navigate(to: entry.resource)
+        } else if item.kind != .package, services.registry.isContainer(item, in: entry.resource.provider) {
+            enter(entry)
+        } else {
+            openWithDefaultApp(entry)
+        }
+    }
+
+    /// Cmd+PageDown: look inside packages and containers.
+    private func enter(_ entry: ListingEntry) {
+        Task {
+            do {
+                if let target = try await services.registry.enterTarget(for: entry.item, in: entry.resource.provider) {
+                    await tab?.navigate(to: target)
+                } else {
+                    services.notify("\(entry.item.name) cannot be opened as a folder")
+                }
+            } catch {
+                services.notify("Cannot open \(entry.item.name): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func navigate(to location: ResourceRef) {
+        Task { await tab?.navigate(to: location) }
+    }
+
+    private func openWithDefaultApp(_ entry: ListingEntry) {
+        if let url = entry.resource.localURL {
+            NSWorkspace.shared.open(url)
+        } else if let provider = entry.resource.provider as? any ExtractingProvider {
+            Task {
+                do {
+                    NSWorkspace.shared.open(try await provider.extractToTemporaryFile(entry.item.path))
+                } catch {
+                    services.notify("Cannot extract \(entry.item.name): \(error.localizedDescription)")
+                }
+            }
+        } else {
+            services.notify("\(entry.item.name) has no local file to open")
+        }
+    }
+
+    private func canEnter(_ entry: ListingEntry) -> Bool {
+        entry.item.isDirectoryLike || entry.item.kind == .package
+            || services.registry.isContainer(entry.item, in: entry.resource.provider)
+    }
+
+    private func copyToPasteboard(_ lines: [String]) {
+        guard !lines.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
+    }
+
+    // MARK: - CommandHandler
+
+    func canPerform(_ command: Command) -> Bool {
+        guard let tab else { return false }
+        let entry = currentEntry
+        switch command {
+        case .goIntoCurrentFolder, .openWithDefaultApp:
+            return entry != nil
+        case .copyItemNames, .copyItemPaths:
+            return !targetEntries.isEmpty
+        case .enterItem:
+            return entry.map(canEnter) ?? false
+        case .revealInFinder:
+            return targetEntries.contains { $0.resource.localURL != nil }
+        case .goBackToParentFolder:
+            return tab.listing.backNavigation(from: entry) != nil
+        case .gotoFirstItem, .gotoLastItem, .pageUp, .pageDown, .toggleMark, .selectAndMoveUp, .selectAndMoveDown,
+             .selectAll, .reverseSelection:
+            return !nodes.isEmpty
+        case .clearSelection:
+            return tab.isLoading || !tab.marks.isEmpty
+        case .openSelectedFolderInNewTab:
+            return entry?.item.isDirectoryLike == true || tab.location != nil
+        case .copyContainerPath:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func perform(_ command: Command) -> Bool {
+        guard canPerform(command), let tab else { return false }
+        let current = outlineView.selectedRow
+        switch command {
+        case .goIntoCurrentFolder:
+            if let entry = currentEntry { open(entry) }
+        case .enterItem:
+            if let entry = currentEntry { enter(entry) }
+        case .openWithDefaultApp:
+            if let entry = currentEntry { openWithDefaultApp(entry) }
+        case .revealInFinder:
+            NSWorkspace.shared.activateFileViewerSelecting(targetEntries.compactMap { $0.resource.localURL })
+        case .goBackToParentFolder:
+            let entry = currentEntry
+            Task { await tab.goBack(from: entry) }
+        case .gotoFirstItem: selectRow(0, scroll: true)
+        case .gotoLastItem: selectRow(outlineView.numberOfRows - 1, scroll: true)
+        case .pageUp: selectRow(current - rowsPerPage, scroll: true)
+        case .pageDown: selectRow(current + rowsPerPage, scroll: true)
+        case .toggleMark, .selectAndMoveDown:
+            toggleMarkAtCursor()
+            selectRow(current + 1, scroll: true)
+        case .selectAndMoveUp:
+            toggleMarkAtCursor()
+            selectRow(current - 1, scroll: true)
+        case .selectAll:
+            setMarked(true, nodes.map(\.entry.resource))
+        case .reverseSelection:
+            let all = Set(nodes.map(\.entry.resource))
+            let marked = tab.marks
+            tab.marks = all.subtracting(marked)
+            setMarked(true, [])
+        case .clearSelection:
+            // Esc first stops a running expansion scan, then clears marks.
+            if !tab.cancelLoading() { setMarked(false, tab.marks) }
+        case .openSelectedFolderInNewTab:
+            if let entry = currentEntry, entry.item.isDirectoryLike {
+                delegate?.fileListOpenInNewTab(entry.resource)
+            } else if let location = tab.location {
+                delegate?.fileListOpenInNewTab(location)
+            }
+        case .copyContainerPath:
+            let path = tab.isExpanded ? currentEntry?.container.externalAddress : nil
+            copyToPasteboard([path ?? tab.address])
+        case .copyItemNames:
+            copyToPasteboard(targetEntries.map(\.item.name))
+        case .copyItemPaths:
+            copyToPasteboard(targetEntries.map(\.resource.externalAddress))
+        default:
+            return false
+        }
+        return true
+    }
+
+    // MARK: - Context menu
+
+    private static let contextCommands: [Command] = [.goIntoCurrentFolder, .enterItem, .openWithDefaultApp, .revealInFinder, .copyItemPaths]
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        guard currentEntry != nil else { return }
+        for command in Self.contextCommands {
+            let title = command == .copyItemPaths ? "Copy Path" : command.title
+            let item = NSMenuItem(title: title, action: #selector(CommandRouter.performCommand(_:)), keyEquivalent: "")
+            item.target = services.router
+            item.representedObject = command.rawValue
+            if let chord = services.keymap.primaryChord(for: command) {
+                let equivalent = KeyEventTranslator.menuKeyEquivalent(for: chord)
+                item.keyEquivalent = equivalent.key
+                item.keyEquivalentModifierMask = equivalent.modifiers
+            }
+            menu.addItem(item)
+            if command == .openWithDefaultApp { menu.addItem(.separator()) }
+        }
+    }
+
+    // MARK: - Data source
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        guard let node = item as? FileNode else { return item == nil ? nodes.count : 0 }
+        return node.children?.count ?? (node.isLoading ? 1 : 0)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        guard let node = item as? FileNode else { return nodes[index] }
+        return node.children?[index] ?? LoadingNode()
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        tab?.viewMode == .tree && (item as? FileNode)?.canHaveChildren == true
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+        guard !applyingSortDescriptors, let tab, let descriptor = outlineView.sortDescriptors.first,
+              let key = descriptor.key.flatMap(SortKey.init(rawValue:)) else { return }
+        tab.sortOrder = FileSortOrder(key: key, ascending: descriptor.ascending)
+    }
+
+    // MARK: - Delegate
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let tableColumn, let column = FileColumn(rawValue: tableColumn.identifier.rawValue) else { return nil }
+        let cell = outlineView.makeView(withIdentifier: tableColumn.identifier, owner: self) as? FileCellView
+            ?? FileCellView(identifier: tableColumn.identifier, showsIcon: column == .name,
+                            alignment: column == .size ? .right : .left,
+                            monospacedDigits: column == .size || column == .modified)
+
+        guard let node = item as? FileNode else {
+            cell.configure(text: column == .name ? "Loading…" : "", image: nil, marked: false, hidden: true)
+            return cell
+        }
+        let entry = node.entry
+        let item = entry.item
+        let marked = tab?.marks.contains(entry.resource) == true
+        switch column {
+        case .name:
+            let text = item.isDirectoryLike ? item.name : item.baseName
+            let icon = IconCache.shared.icon(for: entry) { [weak self, weak node] in
+                if let node { self?.reloadIcon(for: node) }
+            }
+            cell.configure(text: text, image: icon, marked: marked, hidden: item.isHidden,
+                           tooltip: item.linkTarget.map { "\(item.name) → \($0)" })
+        case .ext:
+            cell.configure(text: item.isDirectoryLike ? "" : item.fileExtension, image: nil, marked: marked, hidden: item.isHidden)
+        case .size:
+            cell.configure(text: Self.sizeText(item), image: nil, marked: marked, hidden: item.isHidden)
+        case .modified:
+            cell.configure(text: item.modified.map(Self.dateFormatter.string(from:)) ?? "", image: nil, marked: marked, hidden: item.isHidden)
+        case .permissions:
+            cell.configure(text: item.permissionsDescription, image: nil, marked: marked, hidden: item.isHidden)
+        case .path:
+            cell.configure(text: entry.relativeDirectory, image: nil, marked: marked, hidden: item.isHidden)
+        }
+        return cell
+    }
+
+    private static func sizeText(_ item: FileItem) -> String {
+        if item.isDirectoryLike { return item.kind == .symlink ? "<LNK>" : "<DIR>" }
+        guard let size = item.size, item.kind != .package else { return "" }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    private func reloadIcon(for node: FileNode) {
+        let row = outlineView.row(forItem: node)
+        guard row >= 0, let column = outlineView.tableColumns.firstIndex(where: { $0.identifier == FileColumn.name.identifier }) else { return }
+        outlineView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: column))
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
+        guard tableColumn?.identifier == FileColumn.name.identifier else { return nil }
+        return (item as? FileNode)?.entry.item.name
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        item is FileNode
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        tab?.cursor = currentEntry?.resource
+    }
 }

@@ -31,9 +31,24 @@ final class TabModel {
     private var loadTask: Task<Void, Never>?
     private var navigationGeneration = 0
 
-    var showHidden = false { didSet { notify(.displayOptionsChanged) } }
-    var sortOrder = SortOrder() { didSet { notify(.displayOptionsChanged) } }
-    var viewMode: ViewMode = .list { didSet { notify(.displayOptionsChanged) } }
+    var showHidden = false { didSet { rebuildDisplayed(); notify(.displayOptionsChanged) } }
+    var viewMode: ViewMode = .list { didSet { if oldValue != viewMode { notify(.displayOptionsChanged) } } }
+
+    /// Directories and expansions keep separate orders: an expansion reads best grouped by path.
+    private var directorySortOrder = FileSortOrder()
+    private var expandedSortOrder = FileSortOrder(key: .path)
+    var sortOrder: FileSortOrder {
+        get { isExpanded ? expandedSortOrder : directorySortOrder }
+        set {
+            guard newValue != sortOrder else { return }
+            if isExpanded { expandedSortOrder = newValue } else { directorySortOrder = newValue }
+            rebuildDisplayed()
+            notify(.displayOptionsChanged)
+        }
+    }
+
+    /// Entries in display order, hidden files filtered as configured.
+    private(set) var visibleEntries: [ListingEntry] = []
 
     // View state, owned by the file list.
     var cursor: ResourceRef?
@@ -54,11 +69,6 @@ final class TabModel {
     var address: String { listing.address }
     var isExpanded: Bool { listing.kind == .expanded }
     var location: ResourceRef? { listing.location }
-
-    /// Entries in display order, hidden files filtered as configured.
-    var visibleEntries: [ListingEntry] {
-        FileSorter.sort(showHidden ? entries : entries.filter { !$0.item.isHidden }, by: sortOrder)
-    }
 
     // MARK: - Navigation
 
@@ -107,9 +117,11 @@ final class TabModel {
         isLoading = true
         loadTask = Task { [weak self] in
             do {
-                for try await batch in target.entries(includeHidden: self?.showHidden ?? false) {
+                for try await batch in target.entries(includeHidden: true) {
                     guard let self, generation == self.navigationGeneration else { return }
                     self.entries.append(contentsOf: batch)
+                    let shown = self.showHidden ? batch : batch.filter { !$0.item.isHidden }
+                    self.visibleEntries = FileSorter.merge(self.visibleEntries, with: shown, by: self.sortOrder)
                     self.notify(.entriesAppended)
                 }
             } catch {
@@ -183,8 +195,15 @@ final class TabModel {
                 history.remember(newListing.address)
             }
         }
-        if newListing.kind == .expanded { viewMode = .list }
+        if newListing.kind == .expanded, viewMode != .list {
+            viewMode = .list
+        }
+        rebuildDisplayed()
         notify(.listingChanged)
+    }
+
+    private func rebuildDisplayed() {
+        visibleEntries = FileSorter.sort(showHidden ? entries : entries.filter { !$0.item.isHidden }, by: sortOrder)
     }
 
     private func notify(_ change: Change) {

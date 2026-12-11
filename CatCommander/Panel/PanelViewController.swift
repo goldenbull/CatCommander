@@ -25,7 +25,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     private let quickAccessBar = QuickAccessBar()
     private let tabBar = TabBarView()
     let pathBar = PathBarView()
-    let fileList = FileListViewController()
+    let fileList: FileListViewController
     private let statusBar = StatusBarView()
     private var folderPopover: NSPopover?
 
@@ -36,6 +36,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     init(side: PanelSide, services: AppServices, initialLocation: ResourceRef) {
         self.side = side
         self.services = services
+        self.fileList = FileListViewController(services: services, side: side)
         super.init(nibName: nil, bundle: nil)
         let tab = makeTab(location: initialLocation)
         tabs = [tab]
@@ -259,6 +260,10 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         openTab(location: location)
     }
 
+    func fileListStateDidChange() {
+        statusBar.update(tab: activeTab)
+    }
+
     // MARK: - CommandHandler
 
     private static let panelCommands: Set<Command> = [
@@ -320,7 +325,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     func sort(by key: SortKey) {
         let current = activeTab.sortOrder
         activeTab.sortOrder = current.key == key
-            ? SortOrder(key: key, ascending: !current.ascending)
-            : SortOrder(key: key, ascending: key == .name || key == .ext)
+            ? FileSortOrder(key: key, ascending: !current.ascending)
+            : FileSortOrder(key: key, ascending: key == .name || key == .ext)
     }
 }

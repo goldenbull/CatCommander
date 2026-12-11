@@ -116,10 +116,10 @@ struct FileSorterTests {
             entry(MemoryProvider.file("/file10")), entry(MemoryProvider.dir("/zdir")),
             entry(MemoryProvider.file("/file2")), entry(MemoryProvider.dir("/adir")),
         ]
-        let sorted = FileSorter.sort(entries, by: SortOrder())
+        let sorted = FileSorter.sort(entries, by: FileSortOrder())
         #expect(sorted.map(\.item.name) == ["adir", "zdir", "file2", "file10"])
 
-        let descending = FileSorter.sort(entries, by: SortOrder(key: .name, ascending: false))
+        let descending = FileSorter.sort(entries, by: FileSortOrder(key: .name, ascending: false))
         #expect(descending.map(\.item.name) == ["zdir", "adir", "file10", "file2"])
     }
 
@@ -128,7 +128,7 @@ struct FileSorterTests {
             entry(MemoryProvider.file("/big", size: 100)), entry(MemoryProvider.file("/small", size: 1)),
             entry(MemoryProvider.dir("/b")), entry(MemoryProvider.dir("/a")),
         ]
-        let sorted = FileSorter.sort(entries, by: SortOrder(key: .size, ascending: false))
+        let sorted = FileSorter.sort(entries, by: FileSortOrder(key: .size, ascending: false))
         #expect(sorted.map(\.item.name) == ["b", "a", "big", "small"])
     }
 }
@@ -156,5 +156,19 @@ struct NavigationHistoryTests {
         #expect(history.recent.count == NavigationHistory.maxRecent)
         #expect(history.recent.first == "/30")
         #expect(history.recent.filter { $0 == "/30" }.count == 1)
+    }
+}
+
+@Suite struct FileSorterMergeTests {
+    @Test func mergeMatchesFullSort() {
+        let provider = MemoryProvider(tree: [:])
+        let container = ResourceRef(provider, "/")
+        func entry(_ item: FileItem) -> ListingEntry { ListingEntry(item: item, provider: provider, container: container) }
+        let first = ["b.txt", "file10", "file2"].map { entry(MemoryProvider.file("/" + $0)) } + [entry(MemoryProvider.dir("/zeta"))]
+        let second = ["a.txt", "file3"].map { entry(MemoryProvider.file("/" + $0)) } + [entry(MemoryProvider.dir("/alpha"))]
+        for order in [FileSortOrder(), FileSortOrder(key: .name, ascending: false), FileSortOrder(key: .ext)] {
+            let merged = FileSorter.merge(FileSorter.sort(first, by: order), with: second, by: order)
+            #expect(merged.map { $0.item.name } == FileSorter.sort(first + second, by: order).map { $0.item.name })
+        }
     }
 }

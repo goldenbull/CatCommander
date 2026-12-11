@@ -9,7 +9,7 @@ public enum SortKey: String, Sendable, CaseIterable, Codable {
     case path
 }
 
-public struct SortOrder: Sendable, Hashable {
+public struct FileSortOrder: Sendable, Hashable {
     public var key: SortKey
     public var ascending: Bool
 
@@ -22,13 +22,37 @@ public struct SortOrder: Sendable, Hashable {
 /// Total Commander ordering: folders always above files (the direction flips each group, never
 /// the grouping); names compare like Finder ("file2" before "file10").
 public enum FileSorter {
-    public static func sort(_ entries: [ListingEntry], by order: SortOrder) -> [ListingEntry] {
-        entries.sorted { lhs, rhs in
-            let lhsFolder = lhs.item.isDirectoryLike, rhsFolder = rhs.item.isDirectoryLike
-            if lhsFolder != rhsFolder { return lhsFolder }
-            let result = compare(lhs, rhs, key: lhsFolder ? folderKey(order.key) : order.key)
-            return order.ascending ? result == .orderedAscending : result == .orderedDescending
+    public static func sort(_ entries: [ListingEntry], by order: FileSortOrder) -> [ListingEntry] {
+        entries.sorted { inOrder($0, $1, order) }
+    }
+
+    /// The ordering predicate behind `sort`.
+    public static func inOrder(_ lhs: ListingEntry, _ rhs: ListingEntry, _ order: FileSortOrder) -> Bool {
+        let lhsFolder = lhs.item.isDirectoryLike, rhsFolder = rhs.item.isDirectoryLike
+        if lhsFolder != rhsFolder { return lhsFolder }
+        let result = compare(lhs, rhs, key: lhsFolder ? folderKey(order.key) : order.key)
+        return order.ascending ? result == .orderedAscending : result == .orderedDescending
+    }
+
+    /// Merges a new batch into an already sorted array: O(n) per batch instead of re-sorting
+    /// everything while an expansion streams in.
+    public static func merge(_ sorted: [ListingEntry], with batch: [ListingEntry], by order: FileSortOrder) -> [ListingEntry] {
+        let incoming = sort(batch, by: order)
+        guard !sorted.isEmpty else { return incoming }
+        var result: [ListingEntry] = []
+        result.reserveCapacity(sorted.count + incoming.count)
+        var i = 0, j = 0
+        while i < sorted.count, j < incoming.count {
+            // Ties keep existing rows first, so earlier rows never move.
+            if inOrder(incoming[j], sorted[i], order) {
+                result.append(incoming[j]); j += 1
+            } else {
+                result.append(sorted[i]); i += 1
+            }
         }
+        result.append(contentsOf: sorted[i...])
+        result.append(contentsOf: incoming[j...])
+        return result
     }
 
     static func foldersFirstByName(_ lhs: FileItem, _ rhs: FileItem) -> Bool {
