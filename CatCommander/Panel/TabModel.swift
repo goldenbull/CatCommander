@@ -19,6 +19,8 @@ final class TabModel {
         case loadingFinished
         /// Hidden files, sort order or view mode changed; same entries.
         case displayOptionsChanged
+        /// A folder size (Space) started or finished calculating.
+        case folderSizesChanged
     }
 
     let id = UUID()
@@ -57,6 +59,10 @@ final class TabModel {
     // View state, owned by the file list.
     var cursor: ResourceRef?
     var marks: Set<ResourceRef> = []
+    /// Folder totals calculated with Space, shown in the size column until the listing is
+    /// reloaded (the contents may have changed by then).
+    private(set) var folderSizes: [ResourceRef: Int64] = [:]
+    private var folderSizeTasks: [ResourceRef: Task<Void, Never>] = [:]
     var scrollPosition: NSPoint?
     var expandedNodes: Set<ResourceRef> = []
     /// Item to put the cursor on once the listing loads ("back" selects the folder we came from).
@@ -204,6 +210,7 @@ final class TabModel {
         expansionOrigin = nil
         treeChildren = [:]
         pendingSelection = select
+        cancelFolderSizes()
         // Refreshing the same folder keeps marks and open tree nodes; anything else starts
         // fresh (marks never survive a directory change - TC convention).
         let isRefresh = previous.kind == newListing.kind && previous.address == newListing.address
@@ -227,6 +234,37 @@ final class TabModel {
         }
         rebuildDisplayed()
         notify(.listingChanged)
+    }
+
+    // MARK: - Folder sizes
+
+    func isCalculatingSize(of folder: ResourceRef) -> Bool { folderSizeTasks[folder] != nil }
+
+    /// Space on a folder: adds up everything inside it, like `du`, in the background.
+    func calculateSize(of folder: ResourceRef) {
+        guard folderSizeTasks[folder] == nil else { return }
+        folderSizeTasks[folder] = Task { [weak self] in
+            let result: Int64?
+            do {
+                result = try await FolderSize.total(of: folder)
+            } catch is CancellationError {
+                return
+            } catch {
+                Log.fileSystem.notice("Folder size of \(folder.externalAddress, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                result = nil
+            }
+            guard let self, !Task.isCancelled else { return }
+            folderSizeTasks[folder] = nil
+            if let result { folderSizes[folder] = result }
+            notify(.folderSizesChanged)
+        }
+        notify(.folderSizesChanged)
+    }
+
+    private func cancelFolderSizes() {
+        folderSizeTasks.values.forEach { $0.cancel() }
+        folderSizeTasks = [:]
+        folderSizes = [:]
     }
 
     private func rebuildDisplayed() {

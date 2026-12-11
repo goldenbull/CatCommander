@@ -70,9 +70,7 @@ final class StatusBarView: NSView {
 
     @objc private func hintClicked() { hintAction?() }
 
-    static func size(_ bytes: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
-    }
+    static func size(_ bytes: Int64) -> String { ByteSize.string(bytes) }
 
     private static func freeSpace(for location: ResourceRef?) -> String? {
         guard let url = location?.localURL,

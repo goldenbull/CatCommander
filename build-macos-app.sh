@@ -1,10 +1,12 @@
 #!/bin/bash
 #
-# Builds a Release CatCommander.app (universal: arm64 + x86_64) into ./build, optionally a .dmg.
+# Builds CatCommander.app (universal: arm64 + x86_64) into ./build, optionally a .dmg.
 #
 # Usage:
-#   ./build-macos-app.sh            # build/CatCommander.app
-#   ./build-macos-app.sh --dmg      # ... plus build/CatCommander-<version>.dmg
+#   ./build-macos-app.sh                  # Release build: build/CatCommander.app
+#   ./build-macos-app.sh --config Debug   # Debug build (also: --config=Debug, -c Debug)
+#   ./build-macos-app.sh --dmg            # ... plus build/CatCommander-<version>.dmg
+#                                         #     (CatCommander-<version>-debug.dmg for Debug)
 #
 # Signing: ad-hoc ("-") by default, which runs on this Mac. To ship to other Macs, set
 #   SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)"
@@ -20,15 +22,29 @@ APP_BUNDLE="$OUTPUT_DIR/$APP_NAME.app"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
 MAKE_DMG=false
-for arg in "$@"; do
-    case "$arg" in
+CONFIGURATION=Release
+while [[ $# -gt 0 ]]; do
+    case "$1" in
         --dmg) MAKE_DMG=true ;;
-        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
-        *) echo "Unknown option: $arg" >&2; exit 1 ;;
+        -c|--config)
+            [[ $# -ge 2 ]] || { echo "$1 needs a value: Debug or Release" >&2; exit 1; }
+            CONFIGURATION="$2"
+            shift ;;
+        --config=*) CONFIGURATION="${1#--config=}" ;;
+        -h|--help) awk 'NR > 1 { if (/^#/) print; else exit }' "$0"; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; exit 1 ;;
     esac
+    shift
 done
 
-echo "🐱 Building $APP_NAME.app for macOS..."
+# Accept any capitalization (debug, DEBUG, ...).
+case "$(echo "$CONFIGURATION" | tr '[:upper:]' '[:lower:]')" in
+    debug) CONFIGURATION=Debug ;;
+    release) CONFIGURATION=Release ;;
+    *) echo "Unknown configuration: $CONFIGURATION (use Debug or Release)" >&2; exit 1 ;;
+esac
+
+echo "🐱 Building $APP_NAME.app ($CONFIGURATION) for macOS..."
 
 echo "🧹 Cleaning previous output..."
 rm -rf "$APP_BUNDLE" "$OUTPUT_DIR"/*.dmg
@@ -38,11 +54,11 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
     SIGN_ARGS+=(CODE_SIGN_STYLE=Manual OTHER_CODE_SIGN_FLAGS=--timestamp)
 fi
 
-echo "🔨 Building Release configuration..."
+echo "🔨 Building $CONFIGURATION configuration..."
 xcodebuild \
     -project "$PROJECT_DIR/$APP_NAME.xcodeproj" \
     -scheme "$APP_NAME" \
-    -configuration Release \
+    -configuration "$CONFIGURATION" \
     -destination 'generic/platform=macOS' \
     -derivedDataPath "$DERIVED_DATA" \
     "${SIGN_ARGS[@]}" \
@@ -50,17 +66,19 @@ xcodebuild \
     build
 
 echo "📦 Copying app bundle..."
-ditto "$DERIVED_DATA/Build/Products/Release/$APP_NAME.app" "$APP_BUNDLE"
+ditto "$DERIVED_DATA/Build/Products/$CONFIGURATION/$APP_NAME.app" "$APP_BUNDLE"
 
 echo "🔏 Verifying code signature..."
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP_BUNDLE/Contents/Info.plist")"
 ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/$APP_NAME")"
-echo "✅ $APP_NAME $VERSION ($ARCHS): $APP_BUNDLE"
+echo "✅ $APP_NAME $VERSION $CONFIGURATION ($ARCHS): $APP_BUNDLE"
 
 if $MAKE_DMG; then
-    DMG_PATH="$OUTPUT_DIR/$APP_NAME-$VERSION.dmg"
+    DMG_SUFFIX=""
+    [[ "$CONFIGURATION" == Debug ]] && DMG_SUFFIX="-debug"
+    DMG_PATH="$OUTPUT_DIR/$APP_NAME-$VERSION$DMG_SUFFIX.dmg"
     STAGING="$(mktemp -d)"
     trap 'rm -rf "$STAGING"' EXIT
 

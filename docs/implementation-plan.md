@@ -61,10 +61,10 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | 命令 | 默认键 | 本轮实现 |
 |---|---|---|
 | goIntoCurrentFolder | `Enter`, `Right` | ✅ |
-| goBackToParentFolder | `Left`, `Backspace` | ✅ |
+| goBackToParentFolder | `Left` | ✅ |
 | goBackInHistory / goForwardInHistory | `Alt+Left` / `Alt+Right` | ✅ |
 | gotoFirstItem / gotoLastItem | `Home` / `End` | ✅ |
-| toggleMark（标记，光标不动） | `Space` | ✅ |
+| toggleMark（标记，光标不动；在文件夹上同时计算总大小，显示在大小列） | `Space` | ✅ |
 | selectAndMoveDown / selectAndMoveUp（标记并移动，TC 的 Insert） | `Shift+Down`, `Insert` / `Shift+Up` | ✅ |
 | selectAll / clearSelection / reverseSelection | `Cmd+A` / `Escape` / `Cmd+Shift+R` | ✅ |
 | expandCurrentFolder / expandSelectedFolders | `Cmd+B` / `Cmd+Shift+B` | ✅ |
@@ -78,7 +78,9 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | enterItem（进入包或压缩包内部，TC 的 Ctrl+PgDn） | `Cmd+PageDown` *(新增)* | ✅ |
 | openWithDefaultApp（用默认程序打开） | `Shift+Enter` *(新增)* | ✅ |
 | focusPathBar *(新增)* | `Cmd+L` | ✅ |
-| copy / move / rename / delete / createDirectory | `F5` / `F6` / `Shift+F6`,`F2` / `F8`,`Delete` / `F7` | 只有菜单项，后续实现 |
+| copy / move / rename / createDirectory | `F5` / `F6` / `Shift+F6`,`F2` / `F7` | ✅ |
+| delete（移到废纸篓） | `F8`, `Delete`, `Backspace`, `Cmd+Backspace` | ✅ |
+| deletePermanently（立即删除） | `Shift+F8`, `Shift+Delete`, `Shift+Backspace`, `Cmd+Opt+Backspace` | ✅ |
 | previewFile（用系统"预览" App 打开）/ editFile（用默认程序打开） | `F3` / `F4` | ✅ |
 | openFind / openTerminal … | `Alt+F7` / `Cmd+G` … | 只有菜单项，后续实现 |
 

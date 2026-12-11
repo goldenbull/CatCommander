@@ -156,6 +156,8 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             if outlineView.selectedRow < 0 { selectRow(0, scroll: true) }
         case .loadingFinished:
             applyAppendedEntries()
+        case .folderSizesChanged:
+            reloadVisibleRows()
         }
         delegate?.fileListStateDidChange()
     }
@@ -315,18 +317,28 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         for resource in resources {
             if marked { tab.marks.insert(resource) } else { tab.marks.remove(resource) }
         }
+        reloadVisibleRows()
+        delegate?.fileListStateDidChange()
+    }
+
+    private func reloadVisibleRows() {
         let visible = outlineView.rows(in: outlineView.visibleRect)
         outlineView.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)),
                                columnIndexes: IndexSet(integersIn: 0..<outlineView.numberOfColumns))
-        delegate?.fileListStateDidChange()
     }
 
     func unmark(_ resources: [ResourceRef]) {
         setMarked(false, resources)
     }
 
-    private func toggleMarkAtCursor() {
+    /// `calculatingFolderSize`: Space (Mark / Unmark) on a folder also shows how much it
+    /// holds, as in TC; Insert and Shift+arrows only mark.
+    private func toggleMarkAtCursor(calculatingFolderSize: Bool = false) {
         guard let tab, let entry = currentEntry else { return }
+        if calculatingFolderSize, entry.item.kind == .directory || entry.item.kind == .package,
+           tab.folderSizes[entry.resource] == nil {
+            tab.calculateSize(of: entry.resource)
+        }
         setMarked(!tab.marks.contains(entry.resource), [entry.resource])
     }
 
@@ -514,7 +526,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .pageUp: selectRow(current - rowsPerPage, scroll: true)
         case .pageDown: selectRow(current + rowsPerPage, scroll: true)
         case .toggleMark:
-            toggleMarkAtCursor()
+            toggleMarkAtCursor(calculatingFolderSize: true)
         case .selectAndMoveDown:
             toggleMarkAtCursor()
             selectRow(current + 1, scroll: true)
@@ -727,7 +739,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .ext:
             cell.configure(text: item.isDirectoryLike ? "" : item.fileExtension, image: nil, marked: marked, hidden: item.isHidden)
         case .size:
-            cell.configure(text: Self.sizeText(item), image: nil, marked: marked, hidden: item.isHidden)
+            cell.configure(text: sizeText(entry), image: nil, marked: marked, hidden: item.isHidden)
         case .modified:
             cell.configure(text: item.modified.map(Self.dateFormatter.string(from:)) ?? "", image: nil, marked: marked, hidden: item.isHidden)
         case .permissions:
@@ -738,10 +750,13 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         return cell
     }
 
-    private static func sizeText(_ item: FileItem) -> String {
+    private func sizeText(_ entry: ListingEntry) -> String {
+        let item = entry.item
+        if let total = tab?.folderSizes[entry.resource] { return ByteSize.string(total) }
+        if tab?.isCalculatingSize(of: entry.resource) == true { return "…" }
         if item.isDirectoryLike { return item.kind == .symlink ? "<LNK>" : "<DIR>" }
         guard let size = item.size, item.kind != .package else { return "" }
-        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        return ByteSize.string(size)
     }
 
     // MARK: - Inline rename
