@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
     let router = CommandRouter()
     private(set) lazy var services = AppServices(registry: ProviderRegistry(), router: router)
     private(set) lazy var keyDispatcher = KeyDispatcher(keymap: Keymap(), router: router)
+    private(set) lazy var systemKeys = SystemKeyInterceptor(dispatcher: keyDispatcher)
     private var mainWindowController: MainWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -32,7 +33,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
             await PasswordPrompt.ask(for: name, wrongPassword: wrong, in: controller?.window)
         }
 
-        // Loads config.yaml and applies it (keymap, menus, quick access) through onChange.
+        systemKeys.onStateChange = { [weak self, weak controller] state in
+            controller?.showInterceptionHint(state == .needsPermission) { self?.systemKeys.explainAndRequestPermission() }
+        }
+
+        // Loads config.yaml and applies it (keymap, menus, quick access, level-2 interception)
+        // through onChange.
         configManager.onChange = { [weak self] config in self?.apply(config) }
         configManager.onNotice = { [weak self] message in self?.services.notify(message) }
         configManager.start()
@@ -46,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
         keyDispatcher.keymap = services.keymap
         NSApp.mainMenu = MenuBuilder.build(keymap: services.keymap, router: router)
         mainWindowController?.apply(config: config, keymap: services.keymap)
+        systemKeys.setEnabled(config.systemInterception)
     }
 
     // Single-window app in the Total Commander tradition: closing the main window quits.

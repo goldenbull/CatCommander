@@ -1,0 +1,10 @@
+// Code signing for the app target. Defaults to ad-hoc ("-"), which needs no certificate.
+//
+// The Accessibility permission (system-level shortcut interception) is tied to the code
+// signature, and an ad-hoc signature changes with every build - so the permission has to be
+// granted again after each rebuild. To keep it, sign development builds with a fixed identity:
+// copy Signing.local.xcconfig.example to Signing.local.xcconfig (not committed) and fill it in.
+CODE_SIGN_IDENTITY = -
+CODE_SIGN_STYLE = Automatic
+
+#include? "Signing.local.xcconfig"

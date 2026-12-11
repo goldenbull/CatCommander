@@ -67,3 +67,6 @@ build/
 
 # Swift Package Manager working directories
 .swiftpm/
+
+# Local signing identity (see Signing.xcconfig)
+Signing.local.xcconfig

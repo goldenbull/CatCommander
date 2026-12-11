@@ -84,6 +84,13 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         content.banner.show(message)
     }
 
+    /// Persistent hint in the left status bar while system shortcuts lack their permission.
+    func showInterceptionHint(_ visible: Bool, action: @escaping () -> Void) {
+        leftPanel.statusBar.showHint(visible ? "System shortcuts off" : nil,
+                                     tooltip: "CatCommander needs the Accessibility permission to handle keys the system takes first (Ctrl+arrows, F3/F4). Click to set it up.",
+                                     action: action)
+    }
+
     // MARK: - PanelHost
 
     func panelRequestsActivation(_ panel: PanelViewController) {

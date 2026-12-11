@@ -26,7 +26,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     private let tabBar = TabBarView()
     let pathBar = PathBarView()
     let fileList: FileListViewController
-    private let statusBar = StatusBarView()
+    let statusBar = StatusBarView()
     private var folderPopover: NSPopover?
 
     var isActive = false {

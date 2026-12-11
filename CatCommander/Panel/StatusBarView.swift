@@ -6,6 +6,8 @@ import CatCore
 final class StatusBarView: NSView {
     private let left = NSTextField(labelWithString: "")
     private let right = NSTextField(labelWithString: "")
+    private let hintButton = NSButton()
+    private var hintAction: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -18,10 +20,26 @@ final class StatusBarView: NSView {
         }
         right.alignment = .right
         right.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        hintButton.bezelStyle = .accessoryBarAction
+        hintButton.controlSize = .small
+        hintButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        hintButton.image = NSImage(systemSymbolName: "keyboard.badge.exclamationmark", accessibilityDescription: nil)
+        hintButton.imagePosition = .imageLeading
+        hintButton.contentTintColor = .systemOrange
+        hintButton.refusesFirstResponder = true
+        hintButton.isHidden = true
+        hintButton.target = self
+        hintButton.action = #selector(hintClicked)
+        hintButton.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hintButton)
+
         NSLayoutConstraint.activate([
             left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
             left.centerYAnchor.constraint(equalTo: centerYAnchor),
-            right.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: 8),
+            hintButton.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: 8),
+            hintButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            right.leadingAnchor.constraint(equalTo: hintButton.trailingAnchor, constant: 8),
             right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             right.centerYAnchor.constraint(equalTo: centerYAnchor),
             heightAnchor.constraint(equalToConstant: 20),
@@ -41,6 +59,16 @@ final class StatusBarView: NSView {
         left.stringValue = text
         right.stringValue = Self.freeSpace(for: tab.location) ?? ""
     }
+
+    /// A persistent hint (e.g. system shortcuts unavailable); clicking it runs `action`.
+    func showHint(_ text: String?, tooltip: String? = nil, action: (() -> Void)? = nil) {
+        hintButton.title = text ?? ""
+        hintButton.toolTip = tooltip
+        hintButton.isHidden = text == nil
+        hintAction = action
+    }
+
+    @objc private func hintClicked() { hintAction?() }
 
     static func size(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
