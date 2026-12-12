@@ -9,6 +9,29 @@ public enum FileNames {
         if name == "." || name == ".." { throw FileSystemError.failed("“\(name)” isn't a valid name") }
         if name.utf8.count > 255 { throw FileSystemError.failed("The name is too long") }
     }
+
+    /// Finder's name for a duplicate in the same folder: "report copy.pdf", then
+    /// "report copy 2.pdf", … The extension stays last; a name starting with "." (".zshrc") has
+    /// none. `taken` says whether a name is already used in the folder.
+    public static func duplicateName(of name: String, taken: (String) -> Bool) -> String {
+        var base = name, ext = ""
+        if let dot = name.lastIndex(of: "."), dot != name.startIndex {
+            base = String(name[..<dot])
+            ext = String(name[dot...])
+        }
+        var candidate = "\(base) copy\(ext)"
+        var number = 2
+        while taken(candidate) {
+            candidate = "\(base) copy \(number)\(ext)"
+            number += 1
+        }
+        return candidate
+    }
+
+    /// `duplicateName(of:taken:)` against the items in a local `directory`.
+    public static func duplicateName(of name: String, in directory: URL) -> String {
+        duplicateName(of: name) { FileManager.default.fileExists(atPath: directory.appending(path: $0).path(percentEncoded: false)) }
+    }
 }
 
 /// Create, rename and delete on the local disk.

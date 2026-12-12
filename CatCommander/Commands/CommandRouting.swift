@@ -122,19 +122,28 @@ final class KeyDispatcher {
     func handle(_ event: NSEvent) -> Bool {
         guard let chord = KeyEventTranslator.chord(for: event) else { return false }
         guard let command = command(forKeyDownIn: event.window, chord: chord) else {
-            return editText(chord, in: event.window)
+            return editText(event, chord: chord)
         }
         Log.shortcuts.debug("Key \(chord.description, privacy: .public) → \(command.rawValue, privacy: .public)")
         router.perform(command, chord: chord)
         return true
     }
 
-    /// Cmd+C/X/V/A/Z in a text field of the main window (path bar, filter box). Bound to
-    /// commands, they are not on the Edit menu items that would otherwise handle them.
-    private func editText(_ chord: KeyChord, in window: NSWindow?) -> Bool {
-        guard let window, window === mainWindow, window.attachedSheet == nil, Self.isEditingText(in: window),
-              keymap.command(for: chord) != nil, let action = Self.editingAction(for: chord) else { return false }
-        return NSApp.sendAction(action, to: nil, from: nil)
+    /// A bound key that belongs to the text field being edited in the main window (rename, path
+    /// bar, filter box): Left, Enter, Esc, Cmd+Left, Cmd+C, … Handed to the field directly,
+    /// because on the normal route AppKit tries the menu bar's shortcuts first, and Left would
+    /// run Enclosing Folder from the Go menu. Cmd+C/X/V/A/Z become their editing actions: the
+    /// Edit menu items that would normally send them don't carry those keys while commands use
+    /// them. Returns true when the key was delivered.
+    private func editText(_ event: NSEvent, chord: KeyChord) -> Bool {
+        guard let window = event.window, window === mainWindow, window.attachedSheet == nil,
+              Self.isEditingText(in: window), keymap.command(for: chord) != nil else { return false }
+        if let action = Self.editingAction(for: chord) {
+            NSApp.sendAction(action, to: nil, from: nil)
+        } else {
+            window.sendEvent(event)
+        }
+        return true
     }
 
     /// Keys typed in any other window (the Find sheet, an alert, a prompt) belong to that window.

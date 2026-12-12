@@ -27,6 +27,24 @@ private final class Answers: @unchecked Sendable {
 private func read(_ path: String) -> String? { try? String(contentsOfFile: path, encoding: .utf8) }
 private func exists(_ path: String) -> Bool { FileManager.default.fileExists(atPath: path) }
 
+struct DuplicateNameTests {
+    @Test(arguments: [
+        ("report.pdf", "report copy.pdf"),
+        ("folder", "folder copy"),
+        ("App.app", "App copy.app"),
+        (".zshrc", ".zshrc copy"),
+        ("a.tar.gz", "a.tar copy.gz"),
+    ])
+    func addsCopyBeforeTheExtension(name: String, expected: String) {
+        #expect(FileNames.duplicateName(of: name) { _ in false } == expected)
+    }
+
+    @Test func countsUpPastTakenNames() {
+        let taken: Set = ["report copy.pdf", "report copy 2.pdf"]
+        #expect(FileNames.duplicateName(of: "report.pdf") { taken.contains($0) } == "report copy 3.pdf")
+    }
+}
+
 struct FileTransferTests {
     @Test func copiesFilesAndFoldersIntoTheTarget() async throws {
         let tree = try TempTree()

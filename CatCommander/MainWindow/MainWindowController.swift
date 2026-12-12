@@ -161,6 +161,11 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
             return !entries.isEmpty && entries.allSatisfy(Self.isLocal)
         case .createDirectory:
             return activePanel.activeTab.location.map { $0.provider is LocalFileSystemProvider } ?? false
+        case .copyFilesToClipboard, .cutFilesToClipboard:
+            let entries = activePanel.fileList.targetEntries
+            return !entries.isEmpty && entries.allSatisfy(Self.isLocal)
+        case .pasteFiles, .pasteFilesAsMove:
+            return pasteFolder != nil && FileClipboard.hasFiles
         case .openTerminal:
             return terminalFolder != nil
         case .openFind:
@@ -192,6 +197,17 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         case .createDirectory:
             guard canPerform(command) else { return false }
             createDirectory()
+            return true
+        case .copyFilesToClipboard, .cutFilesToClipboard:
+            guard canPerform(command) else { return false }
+            let entries = activePanel.fileList.targetEntries
+            FileClipboard.write(entries.compactMap(\.resource.localURL), cut: command == .cutFilesToClipboard)
+            let what = entries.count == 1 ? "“\(entries[0].item.name)”" : "\(entries.count) items"
+            services.notify(command == .cutFilesToClipboard ? "Cut \(what); paste to move" : "Copied \(what)")
+            return true
+        case .pasteFiles, .pasteFilesAsMove:
+            guard canPerform(command) else { return false }
+            paste(asMove: command == .pasteFilesAsMove)
             return true
         case .openTerminal:
             guard let folder = terminalFolder else { return false }
@@ -241,6 +257,83 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
             source.refreshActiveTab()
             other.refreshActiveTab()
         }
+    }
+
+    /// Where Cmd+V puts files: the active panel's folder on disk (not an archive or expansion).
+    private var pasteFolder: URL? {
+        guard let location = activePanel.activeTab.location, location.provider is LocalFileSystemProvider else { return nil }
+        return location.localURL
+    }
+
+    /// Cmd+V: copies the clipboard's files (Finder's Copy, or Cmd+C here) into the active folder;
+    /// Opt+Cmd+V, or Cmd+V after Cmd+X here, moves them. No dialog, as in Finder; conflicts and
+    /// errors still ask. A copy of something already in this folder is a duplicate named like
+    /// Finder's ("name copy"); moving it here does nothing. The cursor lands on the first
+    /// pasted item.
+    private func paste(asMove: Bool) {
+        let panel = activePanel, other = inactivePanel
+        guard let folder = pasteFolder, let location = panel.activeTab.location else { return }
+        let clipboard = FileClipboard.read()
+        guard !clipboard.urls.isEmpty else { return }
+        let kind: TransferKind = asMove || clipboard.isCut ? .move : .copy
+        let local = services.registry.local
+        let sources = clipboard.urls.map { ResourceRef(local, Self.plainPath($0)) }
+        let folderPath = Self.plainPath(folder)
+        let here = sources.filter { VirtualPath.parent(of: $0.path) == folderPath }
+        let elsewhere = sources.filter { VirtualPath.parent(of: $0.path) != folderPath }
+        guard kind == .copy || !elsewhere.isEmpty else {
+            services.notify("Already in this folder")
+            return
+        }
+        Task {
+            var select: ResourceRef?
+            var skipped = 0
+            var cancelled = false
+            do {
+                // One transfer for everything from other folders, then one per duplicate (each
+                // needs its own name, worked out just before it runs).
+                var transfers: [() -> FileTransfer] = []
+                if !elsewhere.isEmpty {
+                    transfers.append { FileTransfer(kind: kind, sources: elsewhere, target: TransferTarget(directory: folder)) }
+                }
+                if kind == .copy {
+                    for source in here {
+                        transfers.append {
+                            let name = FileNames.duplicateName(of: source.name, in: folder)
+                            return FileTransfer(kind: .copy, sources: [source], target: TransferTarget(directory: folder, newName: name))
+                        }
+                    }
+                }
+                for make in transfers {
+                    let transfer = make()
+                    try transfer.validate()
+                    let result = try await fileOperations.run(transfer)
+                    skipped += result.skipped
+                    if select == nil, let first = result.completed.first {
+                        select = ResourceRef(location.provider, VirtualPath.join(location.path, transfer.target.newName ?? first.name))
+                    }
+                    if result.cancelled {
+                        cancelled = true
+                        services.notify("\(kind.verb) cancelled")
+                        break
+                    }
+                }
+                // A cut is used up once moved; the files are no longer where the clipboard says.
+                if kind == .move, clipboard.isCut, !cancelled { FileClipboard.clearCut() }
+                if skipped > 0 { services.notify("\(skipped) item\(skipped == 1 ? "" : "s") skipped") }
+            } catch {
+                services.notify(error.localizedDescription)
+            }
+            panel.refreshActiveTab(select: select)
+            other.refreshActiveTab()
+        }
+    }
+
+    /// A local URL's path as panels write it: no trailing "/" (except the root).
+    private static func plainPath(_ url: URL) -> String {
+        var path = url.standardizedFileURL.path(percentEncoded: false)
+        if path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path
     }
 
     /// F8: to the Trash; Shift+F8: deleted for good. Both ask first.
