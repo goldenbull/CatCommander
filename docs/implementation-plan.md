@@ -85,6 +85,7 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | previewFile（用系统"预览" App 打开）/ editFile（用默认程序打开） | `F3` / `F4` | ✅ |
 | openTerminal（在当前面板的目录打开终端；`terminal:` 可以改用 iTerm 等） | `Cmd+G` | ✅ |
 | showInfo（Finder 的"显示简介"窗口；通过 Apple Events 让 Finder 打开，首次使用时系统会询问是否允许控制 Finder） | `Cmd+I` | ✅ |
+| showShortcuts（应用菜单 Reload Config 下面的快捷键列表，模态对话框，Esc / Cmd+W 关闭：操作、快捷键、来源（默认或配置文件），点表头排序，配置重新加载后自动更新） | 无 | ✅ |
 | openFind（查找文件，见下面"查找"一节） | `Opt+F7` | ✅ |
 
 **快速过滤**：面板有三种模式。
@@ -112,7 +113,7 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 
 - **【已定 B】位置**：`~/.config/catcommander/config.yaml`，如果设置了 `$XDG_CONFIG_HOME`，就用 `$XDG_CONFIG_HOME/catcommander/config.yaml`。
   - 第一次启动时，如果没有配置文件，就生成一份 `config.example.yaml`，里面列出全部命令和默认键位，作为说明文档。不生成 `config.yaml` 本身，免得以后改默认值时，用户手里的旧副本把新默认值盖住。
-  - 菜单里加 "Open Config File"（用默认编辑器打开）和 "Reload Config"。
+  - 应用菜单里有 "Open Config Folder"（在当前面板新开一个标签页显示配置文件夹，光标停在 config.yaml 上；没有 config.yaml 时先建一个带注释的空文件）、"Reload Config" 和 "Keyboard Shortcuts"。About 窗口里有 GitHub 链接。
   - **自动重新加载**：监视配置文件所在的目录，而不只是文件本身，因为 vim 这类编辑器保存时会先写新文件再改名。文件一保存就重新加载；如果格式错误，保留上一次的有效配置。
 - 格式（命令名用 camelCase）：
 
@@ -213,7 +214,7 @@ TC 的查找对话框功能很多，这里只做按文件名查找：
 
 ### 2.1 菜单和工具栏
 
-- **菜单**：CatCommander / File / Edit / View / Go / Commands / Window / Help。菜单项从命令表生成，快捷键文字来自 keymap（见 1.3）。
+- **菜单**：CatCommander / File / Edit / Mark / View / Go / Panels / Window（没有 Help 菜单）。菜单项从命令表生成，快捷键文字来自 keymap（见 1.3）。
 - **工具栏**：
   - 按钮：Copy、Move、Rename、Delete、New Folder、Find、Expand、视图切换（列表/树）、显示隐藏文件。
   - 本轮还没实现的命令显示为不可用。

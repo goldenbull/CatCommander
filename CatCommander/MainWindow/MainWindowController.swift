@@ -283,6 +283,18 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         activePanel.activeTab.location ?? activePanel.fileList.currentEntry?.container
     }
 
+    /// A new tab in the active panel showing a local `folder`, the cursor on `select`.
+    func openTab(folder: URL, select: URL?) {
+        let local = services.registry.local
+        let panel = activePanel
+        var path = folder.path(percentEncoded: false)
+        if path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        panel.openTab(location: ResourceRef(local, path),
+                      select: select.map { ResourceRef(local, $0.path(percentEncoded: false)) })
+        window?.makeKeyAndOrderFront(nil)
+        panel.fileList.focus()
+    }
+
     /// A chosen Find result: a new tab in its folder with the cursor on it.
     private func locate(_ entry: ListingEntry) {
         let panel = activePanel

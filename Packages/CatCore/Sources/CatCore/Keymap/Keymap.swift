@@ -7,9 +7,12 @@ public struct Keymap: Sendable {
     public private(set) var bindings: [Command: [KeyChord]] = [:]
     private var lookup: [KeyChord: Command] = [:]
     public private(set) var warnings: [String] = []
+    /// Commands whose keys come from config.yaml rather than the defaults.
+    public let overriddenCommands: Set<Command>
 
     public init(defaults: [Command: [KeyChord]] = DefaultKeymap.chords, overrides: [(Command, [KeyChord])] = []) {
         let overridden = Set(overrides.map(\.0))
+        overriddenCommands = overridden
         // Defaults in declaration order for deterministic collision handling.
         for command in Command.allCases where !overridden.contains(command) {
             for chord in defaults[command] ?? [] { bind(chord, to: command, userBinding: false) }
@@ -41,4 +44,15 @@ public struct Keymap: Sendable {
     public func primaryChord(for command: Command) -> KeyChord? { chords(for: command).first }
 
     public var allBoundChords: Set<KeyChord> { Set(lookup.keys) }
+
+    /// Where a command's keys come from. A default command can still lose a key to a
+    /// config.yaml binding of another command; it stays `.default`.
+    public func source(for command: Command) -> BindingSource {
+        overriddenCommands.contains(command) ? .configFile : .default
+    }
+}
+
+public enum BindingSource: Sendable {
+    case `default`
+    case configFile
 }

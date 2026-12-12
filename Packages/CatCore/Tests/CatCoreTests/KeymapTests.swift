@@ -56,6 +56,14 @@ struct KeymapTests {
         #expect(keymap.command(for: KeyChord("g", .command)) == nil)
     }
 
+    @Test func reportsWhereEachCommandsKeysComeFrom() throws {
+        let keymap = Keymap(overrides: [(.rename, [try KeyChord.parse("Cmd+E")]), (.openTerminal, [])])
+        #expect(keymap.source(for: .rename) == .configFile)
+        #expect(keymap.source(for: .openTerminal) == .configFile)
+        #expect(keymap.source(for: .copy) == .default)
+        #expect(keymap.source(for: .showShortcuts) == .default)
+    }
+
     @Test func userBindingStealsChordFromDefaultWithWarning() {
         let keymap = Keymap(overrides: [(.refresh, [KeyChord(.f5)])])
         #expect(keymap.command(for: KeyChord(.f5)) == .refresh)

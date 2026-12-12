@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
     private(set) lazy var keyDispatcher = KeyDispatcher(keymap: Keymap(), router: router)
     private(set) lazy var systemKeys = SystemKeyInterceptor(dispatcher: keyDispatcher)
     private var mainWindowController: MainWindowController?
+    private var shortcutsWindow: ShortcutsWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.app.info("CatCommander starting, config at \(self.configManager.location.configFile.path, privacy: .public)")
@@ -53,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
         NSApp.mainMenu = MenuBuilder.build(keymap: services.keymap, router: router)
         mainWindowController?.apply(config: config, keymap: services.keymap)
         systemKeys.setEnabled(config.systemInterception)
+        shortcutsWindow?.update(keymap: services.keymap, configFile: configManager.location.configFile)
     }
 
     // Single-window app in the Total Commander tradition: closing the main window quits.
@@ -68,16 +70,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
         true
     }
 
+    // MARK: - About
+
+    static let projectURL = URL(string: "https://github.com/goldenbull/CatCommander")!
+
+    /// The standard About panel with the project's GitHub page as a link.
+    @objc func showAboutPanel(_ sender: Any?) {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        let credits = NSAttributedString(string: Self.projectURL.absoluteString, attributes: [
+            .link: Self.projectURL,
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .paragraphStyle: paragraph,
+        ])
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+        NSApp.activate()
+    }
+
     // MARK: - CommandHandler (app level)
 
     func canPerform(_ command: Command) -> Bool {
-        command == .openConfigFile || command == .reloadConfig
+        command == .openConfigFolder || command == .reloadConfig || command == .showShortcuts
     }
 
     func perform(_ command: Command) -> Bool {
         switch command {
-        case .openConfigFile: configManager.openConfigFile()
+        case .openConfigFolder:
+            configManager.ensureConfigFile()
+            mainWindowController?.openTab(folder: configManager.location.directory,
+                                          select: configManager.location.configFile)
         case .reloadConfig: configManager.reload(reason: "menu")
+        case .showShortcuts:
+            let controller = shortcutsWindow ?? ShortcutsWindowController()
+            shortcutsWindow = controller
+            controller.runModal(keymap: services.keymap, configFile: configManager.location.configFile,
+                                over: mainWindowController?.window)
         default: return false
         }
         return true

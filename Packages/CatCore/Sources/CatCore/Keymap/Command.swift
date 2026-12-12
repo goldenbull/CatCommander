@@ -71,8 +71,9 @@ public enum Command: String, CaseIterable, Sendable, Codable {
     case pasteFilesAsMove
 
     // App
-    case openConfigFile
+    case openConfigFolder
     case reloadConfig
+    case showShortcuts
 
     /// Menu and tooltip title.
     public var title: String {
@@ -133,8 +134,9 @@ public enum Command: String, CaseIterable, Sendable, Codable {
         case .cutFilesToClipboard: "Cut Files"
         case .pasteFiles: "Paste Files"
         case .pasteFilesAsMove: "Move Files Here"
-        case .openConfigFile: "Open Config File"
+        case .openConfigFolder: "Open Config Folder"
         case .reloadConfig: "Reload Config"
+        case .showShortcuts: "Keyboard Shortcuts"
         }
     }
 }

@@ -60,8 +60,8 @@ final class ConfigManager {
         }
     }
 
-    /// Opens config.yaml in the user's default editor for YAML, creating a stub first.
-    func openConfigFile() {
+    /// Creates a commented stub config.yaml when there is none, so there is a file to edit.
+    func ensureConfigFile() {
         let file = location.configFile
         if !FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) {
             let stub = """
@@ -73,7 +73,6 @@ final class ConfigManager {
             """
             try? stub.write(to: file, atomically: true, encoding: .utf8)
         }
-        NSWorkspace.shared.open(file)
     }
 
     // MARK: - Watching

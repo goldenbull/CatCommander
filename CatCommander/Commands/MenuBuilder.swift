@@ -100,11 +100,12 @@ enum MenuBuilder {
 
         func appMenu() -> NSMenu {
             let menu = NSMenu(title: appName)
-            menu.addItem(withTitle: "About \(appName)",
-                         action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+            // Nil target: reaches the app delegate, which adds the GitHub link.
+            menu.addItem(withTitle: "About \(appName)", action: #selector(AppDelegate.showAboutPanel(_:)), keyEquivalent: "")
             menu.addItem(.separator())
-            menu.addItem(commandItem(.openConfigFile))
+            menu.addItem(commandItem(.openConfigFolder))
             menu.addItem(commandItem(.reloadConfig))
+            menu.addItem(commandItem(.showShortcuts))
             menu.addItem(.separator())
             let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
             let servicesMenu = NSMenu(title: "Services")
@@ -120,19 +121,18 @@ enum MenuBuilder {
             return menu
         }
 
-        /// Text editing only. These keep their shortcuts even when the keymap reuses the chords:
-        /// `KeyDispatcher` lets reserved chords through only while a text field is editing, and
-        /// then these items are exactly what should handle them.
+        /// Text editing only. A chord a command uses (Cmd+A for Mark All, Cmd+C for Copy Files)
+        /// stays on the command's item: macOS shows a shortcut on only one of two items that share
+        /// it. While a text field is editing, `KeyDispatcher` sends such chords to the field.
         func editMenu() -> NSMenu {
             let menu = NSMenu(title: "Edit")
-            menu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-            let redo = menu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
-            redo.keyEquivalentModifierMask = [.command, .shift]
+            menu.addItem(standardItem("Undo", Selector(("undo:")), "Cmd+Z"))
+            menu.addItem(standardItem("Redo", Selector(("redo:")), "Cmd+Shift+Z"))
             menu.addItem(.separator())
-            menu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-            menu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-            menu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-            menu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+            menu.addItem(standardItem("Cut", #selector(NSText.cut(_:)), "Cmd+X"))
+            menu.addItem(standardItem("Copy", #selector(NSText.copy(_:)), "Cmd+C"))
+            menu.addItem(standardItem("Paste", #selector(NSText.paste(_:)), "Cmd+V"))
+            menu.addItem(standardItem("Select All", #selector(NSText.selectAll(_:)), "Cmd+A"))
             return menu
         }
 

@@ -36,10 +36,23 @@ final class CommandRouter: NSObject, NSMenuItemValidation, NSToolbarItemValidati
     @discardableResult
     func perform(_ command: Command, chord: KeyChord? = nil) -> Bool {
         triggeringChord = chord
-        defer { triggeringChord = nil }
+        defer {
+            triggeringChord = nil
+            if chord != nil { scheduleToolbarValidation() }
+        }
         if appHandler?.canPerform(command) == true { return appHandler?.perform(command) ?? false }
         if windowHandler?.canPerform(command) == true { return windowHandler?.perform(command) ?? false }
         return false
+    }
+
+    /// AppKit re-validates toolbar items after the events it handles itself; a bound key is
+    /// consumed before that (`CatApplication.sendEvent`, the event tap), so toggle icons such as
+    /// list/tree and hidden files would keep showing the old state. Next turn of the run loop,
+    /// after the command's state change.
+    private func scheduleToolbarValidation() {
+        DispatchQueue.main.async {
+            for window in NSApp.windows { window.toolbar?.validateVisibleItems() }
+        }
     }
 
     @objc func performCommand(_ sender: Any?) {
@@ -107,11 +120,21 @@ final class KeyDispatcher {
     /// consumed even when its command is unavailable right now, so it never falls through to
     /// AppKit's default meaning (Tab focus loop, Ctrl+Tab window tabs, ...).
     func handle(_ event: NSEvent) -> Bool {
-        guard let chord = KeyEventTranslator.chord(for: event),
-              let command = command(forKeyDownIn: event.window, chord: chord) else { return false }
+        guard let chord = KeyEventTranslator.chord(for: event) else { return false }
+        guard let command = command(forKeyDownIn: event.window, chord: chord) else {
+            return editText(chord, in: event.window)
+        }
         Log.shortcuts.debug("Key \(chord.description, privacy: .public) → \(command.rawValue, privacy: .public)")
         router.perform(command, chord: chord)
         return true
+    }
+
+    /// Cmd+C/X/V/A/Z in a text field of the main window (path bar, filter box). Bound to
+    /// commands, they are not on the Edit menu items that would otherwise handle them.
+    private func editText(_ chord: KeyChord, in window: NSWindow?) -> Bool {
+        guard let window, window === mainWindow, window.attachedSheet == nil, Self.isEditingText(in: window),
+              keymap.command(for: chord) != nil, let action = Self.editingAction(for: chord) else { return false }
+        return NSApp.sendAction(action, to: nil, from: nil)
     }
 
     /// Keys typed in any other window (the Find sheet, an alert, a prompt) belong to that window.

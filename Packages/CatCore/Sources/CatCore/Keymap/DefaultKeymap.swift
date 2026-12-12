@@ -49,9 +49,9 @@ public enum DefaultKeymap {
 
         .copy: ["F5"],
         .move: ["F6"],
-        .rename: ["Shift+F6", "F2"],
-        .delete: ["F8", "Delete", "Backspace", "Cmd+Backspace"],
-        .deletePermanently: ["Shift+F8", "Shift+Delete", "Shift+Backspace", "Cmd+Opt+Backspace"],
+        .rename: ["F2"],
+        .delete: ["Delete", "Backspace"],
+        .deletePermanently: ["Shift+Delete", "Shift+Backspace"],
         .createDirectory: ["F7"],
         .previewFile: ["F3"],
         .editFile: ["F4"],
