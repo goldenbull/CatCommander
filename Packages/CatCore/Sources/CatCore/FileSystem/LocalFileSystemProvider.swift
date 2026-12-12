@@ -96,3 +96,16 @@ public final class LocalFileSystemProvider: FileSystemProvider {
 private extension CocoaError {
     var underlying: Error? { userInfo[NSUnderlyingErrorKey] as? Error }
 }
+
+extension LocalFileSystemProvider {
+    /// A file URL's path as panels and addresses write it: standardized, not percent-encoded, no
+    /// trailing "/" (except the root).
+    public static func path(of url: URL) -> String {
+        VirtualPath.normalize(url.standardizedFileURL.path(percentEncoded: false))
+    }
+
+    /// A file URL as a location on the local provider.
+    public func ref(_ url: URL) -> ResourceRef {
+        ResourceRef(self, Self.path(of: url))
+    }
+}

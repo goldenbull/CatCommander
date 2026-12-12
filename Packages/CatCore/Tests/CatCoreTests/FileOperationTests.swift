@@ -73,13 +73,26 @@ struct FileTransferTests {
         #expect(read(tree.path("b.txt")) == "A")
     }
 
-    @Test func typedTargetsResolveLikeTC() throws {
+    @Test func typedTargetsResolveLikeTC() async throws {
         let tree = try TempTree()
         try tree.directory("existing")
-        #expect(try TransferTarget.resolve(typed: tree.path("existing"), sourceCount: 3).newName == nil)
-        // Several sources and a new path: a folder of that name is created.
+        try tree.file("a.txt", contents: "A")
+        try tree.file("b.txt", contents: "B")
+        let existing = try TransferTarget.resolve(typed: tree.path("existing"), sourceCount: 3)
+        #expect(existing.newName == nil && !existing.createsDirectory)
+        // Several sources and a new path: a folder of that name, created by the transfer only.
         let created = try TransferTarget.resolve(typed: tree.path("new/inner"), sourceCount: 2)
-        #expect(created.newName == nil && exists(tree.path("new/inner")))
+        #expect(created.newName == nil && created.createsDirectory && !exists(tree.path("new")))
+        _ = try await FileTransfer(kind: .copy, sources: [tree.ref("a.txt"), tree.ref("b.txt")], target: created)
+            .run(handlers: Answers().handlers)
+        #expect(read(tree.path("new/inner/a.txt")) == "A" && read(tree.path("new/inner/b.txt")) == "B")
+        // A transfer that fails its checks creates nothing.
+        let intoItself = try TransferTarget.resolve(typed: tree.path("existing/new"), sourceCount: 2)
+        await #expect(throws: FileSystemError.self) {
+            _ = try await FileTransfer(kind: .copy, sources: [tree.ref("existing"), tree.ref("a.txt")], target: intoItself)
+                .run(handlers: Answers().handlers)
+        }
+        #expect(!exists(tree.path("existing/new")))
         // One source, missing parent: an error rather than a guess.
         #expect(throws: FileSystemError.self) { try TransferTarget.resolve(typed: tree.path("missing/x.txt"), sourceCount: 1) }
         #expect(throws: FileSystemError.self) { try TransferTarget.resolve(typed: "relative", sourceCount: 1) }

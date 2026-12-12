@@ -34,7 +34,10 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     /// The `.*` button: normal (all space-separated words) or regular expression. Belongs to
     /// the panel, so it outlives the filter text, which every new folder clears.
     private var filterMode: NameFilter.Mode = .terms
-    private var folderPopover: NSPopover?
+    /// The open Browse Folders popover, kept alive while it shows.
+    private var folderBrowser: FolderBrowserController?
+    /// The open Favorites list (Cmd+D), kept alive while it shows.
+    private var favoritesList: FolderListPopup?
     /// Restored tabs that point into an archive: they start in the archive's folder and open
     /// the address once the panel loads (it may ask for a password).
     private var pendingRestores: [UUID: (address: String, treeMode: Bool)] = [:]
@@ -264,19 +267,16 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         host?.panelRequestsActivation(self)
         let start = activeTab.location?.localURL?.path(percentEncoded: false) ?? services.registry.homeDirectory.path
         let controller = FolderBrowserController(startPath: start, showHidden: activeTab.showHidden)
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = controller
-        controller.onChoose = { [weak self, weak popover] path in
-            popover?.close()
+        controller.onChoose = { [weak self] path in
             guard let self else { return }
             Task {
                 await self.activeTab.navigate(toAddress: path)
                 self.fileList.focus()
             }
         }
-        folderPopover = popover
-        popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        controller.onDismiss = { [weak self] in self?.fileList.focus() }
+        folderBrowser = controller
+        controller.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
     }
 
     private func showHistoryMenu(from anchor: NSView) {
@@ -303,65 +303,60 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     }
 
     /// Cmd+D: the commonly used folders, the user's own folders, then adding or removing the
-    /// current folder. The current folder is checked wherever it appears.
+    /// current folder. The current folder is checked wherever it appears; a commonly used one
+    /// (Home, a volume) is never offered for adding. Up/Down wrap around.
     private func showFavoritesMenu() {
-        let menu = NSMenu()
+        host?.panelRequestsActivation(self)
         let current = activeTab.location
-        let currentPath = current?.localURL?.path(percentEncoded: false).trimmingSuffix("/")
+        let currentPath = current?.localURL.map { LocalFileSystemProvider.path(of: $0) }
         let currentAddress = current?.externalAddress
+        var rows: [FolderListPopup.Row] = []
 
+        var isQuickAccess = false
         for entry in services.quickAccess.entries {
-            let item = favoritesItem(title: entry.name, address: entry.path, symbol: entry.symbol)
-            item.state = entry.path.trimmingSuffix("/") == currentPath ? .on : .off
-            menu.addItem(item)
+            let checked = VirtualPath.normalize(entry.path) == currentPath
+            isQuickAccess = isQuickAccess || checked
+            rows.append(.item(.init(title: entry.name, symbol: entry.symbol, toolTip: entry.path, checked: checked) { [weak self] in
+                self?.go(toAddress: entry.path)
+            }))
         }
 
         let favorites = services.favorites.folders
         if !favorites.isEmpty {
-            menu.addItem(.separator())
+            rows.append(.separator)
             for favorite in favorites {
-                let item = favoritesItem(title: favorite.name, address: favorite.address, symbol: "star")
-                item.state = currentAddress.map { FavoriteFolders(folders: [favorite]).contains(address: $0) } == true ? .on : .off
-                menu.addItem(item)
+                let checked = currentAddress.map { FavoriteFolders(folders: [favorite]).contains(address: $0) } == true
+                rows.append(.item(.init(title: favorite.name, symbol: "star", toolTip: favorite.address, checked: checked) { [weak self] in
+                    self?.go(toAddress: favorite.address)
+                }))
             }
         }
 
-        menu.addItem(.separator())
+        var toggle: FolderListPopup.Item?
         if let current {
             let included = services.favorites.contains(address: current.externalAddress)
             let name = current.name.isEmpty ? current.externalAddress : current.name
-            let toggle = NSMenuItem(title: included ? "Remove “\(name)” from Favorites" : "Add “\(name)” to Favorites",
-                                    action: #selector(toggleCurrentFavorite(_:)), keyEquivalent: "")
-            toggle.image = NSImage(systemSymbolName: included ? "minus.circle" : "plus.circle", accessibilityDescription: nil)
-            toggle.target = self
-            toggle.representedObject = !included
-            menu.addItem(toggle)
+            // Remove stays possible for a folder added earlier, even a commonly used one.
+            if included || !isQuickAccess {
+                toggle = .init(title: included ? "Remove “\(name)” from Favorites" : "Add “\(name)” to Favorites",
+                               symbol: included ? "minus.circle" : "plus.circle") { [weak self] in
+                    self?.services.setFavorite(current, included: !included)
+                    self?.fileList.focus()
+                }
+            }
         } else {
             // An expansion (Cmd+B) has no single folder to add.
-            let none = NSMenuItem(title: "Add Current Folder to Favorites", action: nil, keyEquivalent: "")
-            none.isEnabled = false
-            menu.addItem(none)
+            toggle = .init(title: "Add Current Folder to Favorites", symbol: "plus.circle", enabled: false) {}
         }
-        menu.popUp(positioning: menu.items.first, at: NSPoint(x: 8, y: pathBar.bounds.maxY), in: pathBar)
-    }
+        if let toggle {
+            rows.append(.separator)
+            rows.append(.item(toggle))
+        }
 
-    private func favoritesItem(title: String, address: String, symbol: String) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: #selector(favoriteChosen(_:)), keyEquivalent: "")
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        item.target = self
-        item.representedObject = address
-        item.toolTip = address
-        return item
-    }
-
-    @objc private func favoriteChosen(_ sender: NSMenuItem) {
-        guard let address = sender.representedObject as? String else { return }
-        go(toAddress: address)
-    }
-
-    @objc private func toggleCurrentFavorite(_ sender: NSMenuItem) {
-        guard let include = sender.representedObject as? Bool, let current = activeTab.location else { return }
-        services.setFavorite(current, included: include)
+        let list = FolderListPopup(rows: rows)
+        list.onDismiss = { [weak self] in self?.fileList.focus() }
+        favoritesList = list
+        list.show(relativeTo: NSRect(x: 8, y: 0, width: 1, height: pathBar.bounds.height), of: pathBar)
     }
 
     // MARK: - FileListDelegate
@@ -455,8 +450,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
             // Leave the box, then let Tab do what it does in the list (switch panels).
             endFilterEditing()
-            let chord = KeyChord(.tab, selector == #selector(NSResponder.insertBacktab(_:)) ? .shift : [])
-            if let command = services.keymap.command(for: chord) { services.router.perform(command, chord: chord) }
+            KeyDispatcher.current?.performCommand(boundTo: KeyChord(.tab, selector == #selector(NSResponder.insertBacktab(_:)) ? .shift : []))
         default:
             return false
         }

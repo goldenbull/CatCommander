@@ -12,10 +12,9 @@ public final class ArchiveFileSystemProvider: ExtractingProvider, @unchecked Sen
     private let reader: any ArchiveReader
     private let directories: [String: [FileItem]]
     private let entriesByPath: [String: ArchiveEntry]
-    /// Serializes reader calls and guards the password / temp directory.
+    /// Serializes reader calls and guards the password.
     private let lock = NSLock()
     private var password: String?
-    private var temporaryDirectory: URL?
     /// Entries skipped while building the tree (unsafe paths); for diagnostics.
     public let rejectedEntries: [String]
 
@@ -32,10 +31,6 @@ public final class ArchiveFileSystemProvider: ExtractingProvider, @unchecked Sen
         if !index.rejected.isEmpty {
             Log.fileSystem.notice("\(backing.externalAddress, privacy: .public): skipped \(index.rejected.count) unsafe entries")
         }
-    }
-
-    deinit {
-        if let temporaryDirectory { try? FileManager.default.removeItem(at: temporaryDirectory) }
     }
 
     public func list(_ path: String) async throws -> [FileItem] {
@@ -69,23 +64,11 @@ public final class ArchiveFileSystemProvider: ExtractingProvider, @unchecked Sen
         guard let entry = entriesByPath[path], !entry.isDirectory else { throw FileSystemError.notFound(path) }
         return try await Task.detached(priority: .userInitiated) { [self] in
             try lock.withLock {
-                let directory = try temporaryDirectoryLocked().appending(path: UUID().uuidString, directoryHint: .isDirectory)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                let destination = directory.appending(path: VirtualPath.lastComponent(path))
+                let destination = try TemporaryFiles.makeFolder().appending(path: VirtualPath.lastComponent(path))
                 try reader.extract(entry, to: destination, password: password)
                 return destination
             }
         }.value
-    }
-
-    private func temporaryDirectoryLocked() throws -> URL {
-        if let temporaryDirectory { return temporaryDirectory }
-        let directory = FileManager.default.temporaryDirectory
-            .appending(path: "CatCommander", directoryHint: .isDirectory)
-            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        temporaryDirectory = directory
-        return directory
     }
 }
 

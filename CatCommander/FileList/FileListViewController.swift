@@ -228,6 +228,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             appendRefreshPending = false
             appendRefreshInterval = 0.4
         }
+        markedRows = nil
         let previous = reusing ? nodeMap : [:]
         let entries = tab?.visibleEntries ?? []
         nodeMap = Dictionary(minimumCapacity: entries.count)
@@ -310,11 +311,16 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         guard let tab else { return [] }
         // Rows the quick filter hides keep their marks but are never acted on.
         if !tab.marks.isEmpty {
-            let marked = rowNodes.map(\.entry).filter { tab.marks.contains($0.resource) }
+            let marked = markedRows ?? rowNodes.map(\.entry).filter { tab.marks.contains($0.resource) }
+            markedRows = marked
             if !marked.isEmpty { return marked }
         }
         return currentEntry.map { [$0] } ?? []
     }
+
+    /// The marked rows in display order, worked out once per change of marks or rows: menus and
+    /// the toolbar ask after every event, and an expansion can have 100k rows.
+    private var markedRows: [ListingEntry]?
 
     /// Where the cursor goes when `removed` disappear: the next remaining row, else the one before.
     func cursorAfterRemoving(_ removed: Set<ResourceRef>) -> ResourceRef? {
@@ -345,6 +351,12 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         for resource in resources {
             if marked { tab.marks.insert(resource) } else { tab.marks.remove(resource) }
         }
+        marksDidChange()
+    }
+
+    /// Call after changing `tab.marks`: redraws the rows and updates the status bar.
+    private func marksDidChange() {
+        markedRows = nil
         reloadVisibleRows()
         delegate?.fileListStateDidChange()
     }
@@ -481,8 +493,12 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         guard let tab else { return false }
         let entry = currentEntry
         switch command {
-        case .goIntoCurrentFolder, .openWithDefaultApp:
+        case .goIntoCurrentFolder, .openWithDefaultApp, .stepIntoFolder:
             return entry != nil
+        case .stepOutOfFolder:
+            if tab.viewMode == .tree, let node = currentNode,
+               outlineView.isItemExpanded(node) || outlineView.parent(forItem: node) != nil { return true }
+            return tab.listing.backNavigation(from: entry) != nil
         case .previewFile, .editFile:
             // Files and packages; folders have nothing to show or edit.
             return entry.map { !$0.item.isDirectoryLike } ?? false
@@ -521,15 +537,16 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         let current = outlineView.selectedRow
         switch command {
         case .goIntoCurrentFolder:
-            if isTriggered(by: .right) {
-                if tab.viewMode == .tree, let node = currentNode {
-                    expandOrStepIn(node)
-                } else if let entry = currentEntry {
-                    open(entry, openFiles: false)
-                }
+            if let entry = currentEntry { open(entry) }
+        case .stepIntoFolder:
+            if tab.viewMode == .tree, let node = currentNode {
+                expandOrStepIn(node)
             } else if let entry = currentEntry {
-                open(entry)
+                open(entry, openFiles: false)
             }
+        case .stepOutOfFolder:
+            if tab.viewMode == .tree, let node = currentNode, collapseOrStepOut(node) { break }
+            goToParentFolder()
         case .expandCurrentFolder:
             if let root = expandCurrentFolderRoot { tab.expand(roots: [root]) }
         case .expandSelectedFolders:
@@ -547,12 +564,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .showInfo:
             if let message = FinderInfo.show(infoTargets) { services.notify(message) }
         case .goBackToParentFolder:
-            if tab.viewMode == .tree, isTriggered(by: .left), let node = currentNode, collapseOrStepOut(node) {
-                break
-            }
-            // From a nested tree row, "up" means the listed folder's parent, as from the top level.
-            let entry = currentNode.flatMap { outlineView.level(forItem: $0) == 0 ? $0.entry : nil }
-            Task { await tab.goBack(from: entry) }
+            goToParentFolder()
         case .gotoFirstItem: selectRow(0, scroll: true)
         case .gotoLastItem: selectRow(outlineView.numberOfRows - 1, scroll: true)
         case .pageUp: selectRow(current - rowsPerPage, scroll: true)
@@ -568,14 +580,12 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         case .selectAll:
             setMarked(true, rowNodes.map(\.entry.resource))
         case .reverseSelection:
-            let all = Set(rowNodes.map(\.entry.resource))
-            let marked = tab.marks
-            tab.marks = all.subtracting(marked)
-            setMarked(true, [])
+            tab.marks = Set(rowNodes.map(\.entry.resource)).subtracting(tab.marks)
+            marksDidChange()
         case .clearSelection:
             // Esc first stops a running expansion scan, then clears the quick filter, then marks.
-            if tab.cancelLoading() {
-            } else if tab.hasFilter {
+            guard !tab.cancelLoading() else { break }
+            if tab.hasFilter {
                 tab.clearFilter()
             } else {
                 setMarked(false, tab.marks)
@@ -601,12 +611,11 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
 
     // MARK: - Tree mode
 
-    /// In tree mode Left/Right open and close nodes, as in every tree view; Enter and Backspace
-    /// keep navigating. Both keys run the same commands, so look at the key itself.
-    /// Whether the command being performed came from `key` (any modifiers), not a menu or
-    /// another bound key.
-    private func isTriggered(by key: NamedKey) -> Bool {
-        services.router.triggeringChord?.key == .named(key)
+    /// From a nested tree row, "up" means the listed folder's parent, as from the top level.
+    private func goToParentFolder() {
+        guard let tab else { return }
+        let entry = currentNode.flatMap { outlineView.level(forItem: $0) == 0 ? $0.entry : nil }
+        Task { await tab.goBack(from: entry) }
     }
 
     /// Cmd+B: the folder under the cursor; on a file, the folder the panel shows.
@@ -645,20 +654,22 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         guard let node = notification.userInfo?["NSObject"] as? FileNode, let tab else { return }
         tab.expandedNodes.insert(node.entry.resource)
         guard node.children == nil, !node.isLoading else { return }
-        if let cached = tab.treeChildren[node.entry.resource] {
+        if let cached = tab.cachedChildren(of: node.entry.resource) {
             node.children = childNodes(of: node, items: cached)
             return
         }
         node.isLoading = true
         let resource = node.entry.resource
-        Task { [weak self, weak node] in
+        Task { [weak self, weak node, weak tab] in
             let result: Result<[FileItem], Error>
-            do { result = .success(try await resource.provider.list(resource.path)) } catch { result = .failure(error) }
+            do {
+                guard let tab else { return }
+                result = .success(try await tab.children(of: resource))
+            } catch { result = .failure(error) }
             guard let self, let node, let tab = self.tab else { return }
             node.isLoading = false
             switch result {
             case .success(let items):
-                tab.treeChildren[resource] = items
                 node.children = self.childNodes(of: node, items: items)
             case .failure(let error):
                 node.children = []
@@ -668,26 +679,26 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             // The node may have been replaced by a rebuild meanwhile; then there's nothing to show.
             guard self.outlineView.row(forItem: node) >= 0 else { return }
             let cursor = self.currentEntry?.resource
+            self.markedRows = nil
             self.outlineView.reloadItem(node, reloadChildren: true)
             self.restoreExpansion(of: node.children ?? [])
             self.select(resource: cursor, scroll: false)
         }
     }
 
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        markedRows = nil
+    }
+
     func outlineViewItemDidCollapse(_ notification: Notification) {
+        markedRows = nil
         guard let node = notification.userInfo?["NSObject"] as? FileNode, !isRestoringExpansion else { return }
         tab?.expandedNodes.remove(node.entry.resource)
     }
 
     private func childNodes(of node: FileNode, items: [FileItem]) -> [FileNode] {
         guard let tab else { return [] }
-        let parent = node.entry.resource
-        let filter = tab.filter
-        let entries = items
-            .filter { tab.showHidden || !$0.isHidden }
-            .map { ListingEntry(item: $0, provider: parent.provider, container: parent) }
-            .filter { entry in filter.map { tab.passes(entry, $0) } ?? true }
-        return FileSorter.sort(entries, by: tab.sortOrder).map { entry in
+        return tab.displayedChildren(of: node.entry.resource, items: items).map { entry in
             let child = FileNode(entry: entry)
             nodeMap[entry.resource] = child
             return child
@@ -716,15 +727,7 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
         guard currentEntry != nil else { return }
         for command in Self.contextCommands {
             let title = command == .copyItemPaths ? "Copy Path" : command.title
-            let item = NSMenuItem(title: title, action: #selector(CommandRouter.performCommand(_:)), keyEquivalent: "")
-            item.target = services.router
-            item.representedObject = command.rawValue
-            if let chord = services.keymap.primaryChord(for: command) {
-                let equivalent = KeyEventTranslator.menuKeyEquivalent(for: chord)
-                item.keyEquivalent = equivalent.key
-                item.keyEquivalentModifierMask = equivalent.modifiers
-            }
-            menu.addItem(item)
+            menu.addItem(MenuBuilder.commandItem(command, title: title, keymap: services.keymap, router: services.router))
             if command == .openWithDefaultApp { menu.addItem(.separator()) }
         }
     }
@@ -831,15 +834,20 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
             outlineView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integersIn: 0..<outlineView.numberOfColumns))
         }
         guard commit, newName != entry.item.name, let url = entry.resource.localURL,
-              let parent = VirtualPath.parent(of: entry.resource.path) else { return }
-        do {
-            try LocalFileActions.rename(url, to: newName)
-            let renamed = ResourceRef(entry.resource.provider, VirtualPath.join(parent, newName))
-            if tab?.marks.remove(entry.resource) != nil { tab?.marks.insert(renamed) }
-            Task { await tab?.refresh(select: renamed) }
-            delegate?.fileListDidModifyFiles()
-        } catch {
-            services.notify(error.localizedDescription)
+              let parent = VirtualPath.parent(of: entry.resource.path), let tab else { return }
+        Task {
+            do {
+                try await offMainThread { _ = try LocalFileActions.rename(url, to: newName) }
+                let renamed = ResourceRef(entry.resource.provider, VirtualPath.join(parent, newName))
+                if tab.marks.remove(entry.resource) != nil {
+                    tab.marks.insert(renamed)
+                    markedRows = nil
+                }
+                delegate?.fileListDidModifyFiles()
+                await tab.refresh(select: renamed)
+            } catch {
+                services.notify(error.localizedDescription)
+            }
         }
     }
 

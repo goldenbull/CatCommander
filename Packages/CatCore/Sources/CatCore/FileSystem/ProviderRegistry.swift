@@ -22,12 +22,16 @@ public struct ResolvedAddress: Sendable {
 ///
 /// Container addresses use `!/` after the container file: `/tmp/a.zip!/docs/readme.txt`.
 /// Opened containers are cached per file (keyed by path and modification date), so leaving and
-/// re-entering an archive reuses the parsed index and keeps provider identity stable.
+/// re-entering an archive reuses the parsed index and keeps provider identity stable. Only the
+/// most recently used ones stay; tabs showing an archive keep their own reference to it.
 public final class ProviderRegistry: @unchecked Sendable {
     public let local: LocalFileSystemProvider
     private let lock = NSLock()
     private var openers: [any ContainerOpener] = []
     private var containerCache: [String: (modified: Date?, provider: any FileSystemProvider)] = [:]
+    /// Cache keys, least recently used first.
+    private var containerUse: [String] = []
+    static let maxCachedContainers = 16
     /// Session-only password cache, keyed by container address (later: the keychain).
     private var passwords: [String: String] = [:]
 
@@ -44,8 +48,7 @@ public final class ProviderRegistry: @unchecked Sendable {
     }
 
     public var homeDirectory: ResourceRef {
-        ResourceRef(local, FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false)
-            .trimmingSuffix("/"))
+        local.ref(FileManager.default.homeDirectoryForCurrentUser)
     }
 
     /// Whether a file would be entered as a container (archive) rather than opened.
@@ -139,9 +142,12 @@ public final class ProviderRegistry: @unchecked Sendable {
         let modified = localURL.flatMap {
             (try? FileManager.default.attributesOfItem(atPath: $0.path(percentEncoded: false)))?[.modificationDate] as? Date
         }
-        if let cached = lock.withLock({ containerCache[key] }), cached.modified == modified {
-            return cached.provider
+        let cached = lock.withLock { () -> (any FileSystemProvider)? in
+            guard let entry = containerCache[key], entry.modified == modified else { return nil }
+            noteUse(of: key)
+            return entry.provider
         }
+        if let cached { return cached }
 
         let format: any ContainerOpener
         let url: URL
@@ -160,14 +166,27 @@ public final class ProviderRegistry: @unchecked Sendable {
         let provider = try await format.open(url, backing: file, password: effectivePassword)
         lock.withLock {
             containerCache[key] = (modified, provider)
+            noteUse(of: key)
+            while containerUse.count > Self.maxCachedContainers {
+                containerCache[containerUse.removeFirst()] = nil
+            }
             if let password { passwords[key] = password }
         }
         return provider
     }
 
+    /// Call with `lock` held.
+    private func noteUse(of key: String) {
+        containerUse.removeAll { $0 == key }
+        containerUse.append(key)
+    }
+
+    /// How many opened containers are cached (for tests).
+    var cachedContainerCount: Int { lock.withLock { containerCache.count } }
+
     static func expandTilde(_ address: String) -> String {
         guard address == "~" || address.hasPrefix("~/") else { return address }
-        let home = FileManager.default.homeDirectoryForCurrentUser.path(percentEncoded: false).trimmingSuffix("/")
+        let home = LocalFileSystemProvider.path(of: FileManager.default.homeDirectoryForCurrentUser)
         return home + address.dropFirst()
     }
 }

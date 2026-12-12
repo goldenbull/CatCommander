@@ -3,7 +3,7 @@ import CatCore
 
 /// Shared, app-wide services handed to windows and panels.
 @MainActor
-final class AppServices {
+final class AppServices: TabServices {
     let registry: ProviderRegistry
     let quickAccess: QuickAccessModel
     /// The user's own folders in the Favorites menu (Cmd+D), saved in favorites.json.

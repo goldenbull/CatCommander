@@ -68,16 +68,10 @@ final class QuickAccessModel {
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         return urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsRootFileSystem != true else { return nil }
-            let path = url.path(percentEncoded: false)
+            let path = LocalFileSystemProvider.path(of: url)
             guard path.hasPrefix("/Volumes/") else { return nil }
             let symbol = values.volumeIsLocal == false ? "server.rack" : values.volumeIsRemovable == true ? "externaldrive" : "externaldrive.fill"
-            return Entry(name: values.volumeLocalizedName ?? url.lastPathComponent, path: path.trimmingSuffix("/"), symbol: symbol)
+            return Entry(name: values.volumeLocalizedName ?? url.lastPathComponent, path: path, symbol: symbol)
         }
-    }
-}
-
-extension String {
-    func trimmingSuffix(_ suffix: String) -> String {
-        hasSuffix(suffix) && count > suffix.count ? String(dropLast(suffix.count)) : self
     }
 }

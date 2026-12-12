@@ -1,17 +1,28 @@
-import AppKit
-import CatCore
+import CoreGraphics
+import Foundation
 
-enum ViewMode {
+public enum ViewMode: Sendable {
     case list
     case tree
+}
+
+/// What a tab needs from the app: providers, a place for notices, and a password prompt.
+@MainActor
+public protocol TabServices: AnyObject {
+    var registry: ProviderRegistry { get }
+    /// Shows a non-blocking message.
+    var notify: (String) -> Void { get }
+    /// Runs `attempt`, asking for a password whenever it reports one is needed or wrong. Nil
+    /// when the user cancels the prompt.
+    func retryingWithPassword<T>(for name: String, _ attempt: (String?) async throws -> T) async throws -> T?
 }
 
 /// All state of one tab. Tabs never own views: the panel shows the active tab through one
 /// shared file list, which saves its view state (cursor, scroll, expanded nodes) back here
 /// when the user switches away.
 @MainActor
-final class TabModel {
-    enum Change {
+public final class TabModel {
+    public enum Change: Sendable {
         /// A new listing replaced the old one (entries reset).
         case listingChanged
         /// More entries arrived for the current listing (expansion scan).
@@ -25,18 +36,18 @@ final class TabModel {
         case filterChanged
     }
 
-    let id = UUID()
-    private let services: AppServices
+    public let id = UUID()
+    private let services: any TabServices
 
-    private(set) var listing: any ListingSource
-    private(set) var entries: [ListingEntry] = []
-    private(set) var isLoading = false
-    private(set) var history = NavigationHistory()
+    public private(set) var listing: any ListingSource
+    public private(set) var entries: [ListingEntry] = []
+    public private(set) var isLoading = false
+    public private(set) var history = NavigationHistory()
     private var loadTask: Task<Void, Never>?
     private var navigationGeneration = 0
 
-    var showHidden = false { didSet { rebuildDisplayed(); notify(.displayOptionsChanged) } }
-    var viewMode: ViewMode = .list {
+    public var showHidden = false { didSet { rebuildDisplayed(); notify(.displayOptionsChanged) } }
+    public var viewMode: ViewMode = .list {
         didSet {
             guard oldValue != viewMode else { return }
             // The filter keeps folders in tree mode only.
@@ -49,7 +60,7 @@ final class TabModel {
     /// an expansion then go by path), so re-sorting one doesn't change the other.
     private var directorySortOrder = FileSortOrder()
     private var expandedSortOrder = FileSortOrder()
-    var sortOrder: FileSortOrder {
+    public var sortOrder: FileSortOrder {
         get { isExpanded ? expandedSortOrder : directorySortOrder }
         set {
             guard newValue != sortOrder else { return }
@@ -60,57 +71,57 @@ final class TabModel {
     }
 
     /// The quick filter as typed. Never survives a new folder or a tab switch.
-    private(set) var filterText = ""
+    public private(set) var filterText = ""
     /// The filter in effect: `filterText` compiled, or the last valid one while `filterText`
     /// is an unfinished regular expression (then `filterError` says why).
-    private(set) var filter: NameFilter?
-    private(set) var filterError: String?
-    var hasFilter: Bool { !filterText.isEmpty }
+    public private(set) var filter: NameFilter?
+    public private(set) var filterError: String?
+    public var hasFilter: Bool { !filterText.isEmpty }
     /// Entries in display order, hidden files and the quick filter applied.
-    private(set) var visibleEntries: [ListingEntry] = []
+    public private(set) var visibleEntries: [ListingEntry] = []
     /// How many rows there would be without the quick filter (its "12 of 340").
-    private(set) var unfilteredCount = 0
+    public private(set) var unfilteredCount = 0
     /// Totals over `visibleEntries`, kept incrementally for the status bar (expansions reach
     /// hundreds of thousands of rows).
-    private(set) var summary = EntrySummary()
+    public private(set) var summary = EntrySummary()
 
     // View state, owned by the file list.
-    var cursor: ResourceRef?
-    var marks: Set<ResourceRef> = []
+    public var cursor: ResourceRef?
+    public var marks: Set<ResourceRef> = []
     /// Folder totals calculated with Space, shown in the size column until the listing is
     /// reloaded (the contents may have changed by then).
-    private(set) var folderSizes: [ResourceRef: Int64] = [:]
+    public private(set) var folderSizes: [ResourceRef: Int64] = [:]
     private var folderSizeTasks: [ResourceRef: Task<Void, Never>] = [:]
-    var scrollPosition: NSPoint?
-    var expandedNodes: Set<ResourceRef> = []
+    public var scrollPosition: CGPoint?
+    public var expandedNodes: Set<ResourceRef> = []
     /// Item to put the cursor on once the listing loads ("back" selects the folder we came from).
-    var pendingSelection: ResourceRef?
+    public var pendingSelection: ResourceRef?
     /// Tree mode: listed children per expanded folder (unfiltered, unsorted), kept while the
     /// listing stays so collapsing/re-expanding or re-sorting doesn't hit the disk again.
-    var treeChildren: [ResourceRef: [FileItem]] = [:]
+    private var treeChildren: [ResourceRef: [FileItem]] = [:]
     /// The directory an expansion was started from: history "back" returns there.
     private var expansionOrigin: String?
 
     /// What a saved session reopens: the folder, or for an expansion the folder it started from.
-    var restorableAddress: String {
+    public var restorableAddress: String {
         location?.externalAddress ?? expansionOrigin ?? services.registry.homeDirectory.externalAddress
     }
 
-    var onChange: ((TabModel, Change) -> Void)?
+    public var onChange: ((TabModel, Change) -> Void)?
 
-    init(services: AppServices, location: ResourceRef) {
+    public init(services: any TabServices, location: ResourceRef) {
         self.services = services
         self.listing = DirectoryListing(location)
     }
 
-    var title: String { listing.title }
-    var address: String { listing.address }
-    var isExpanded: Bool { listing.kind == .expanded }
-    var location: ResourceRef? { listing.location }
+    public var title: String { listing.title }
+    public var address: String { listing.address }
+    public var isExpanded: Bool { listing.kind == .expanded }
+    public var location: ResourceRef? { listing.location }
 
     // MARK: - Navigation
 
-    enum HistoryMode {
+    public enum HistoryMode: Sendable {
         /// A fresh navigation: pushes the previous location onto the back stack.
         case visit
         /// Back/forward/history jumps: the history struct already moved.
@@ -119,7 +130,7 @@ final class TabModel {
 
     /// Lists a directory. The tab only switches once the listing succeeded, so an unreadable
     /// folder leaves the tab where it was (with a notice) instead of showing an empty list.
-    func navigate(to location: ResourceRef, select: ResourceRef? = nil, history mode: HistoryMode = .visit) async {
+    public func navigate(to location: ResourceRef, select: ResourceRef? = nil, history mode: HistoryMode = .visit) async {
         navigationGeneration += 1
         let generation = navigationGeneration
         let target = DirectoryListing(location)
@@ -135,7 +146,7 @@ final class TabModel {
 
     /// Navigates to a typed or remembered address.
     @discardableResult
-    func navigate(toAddress address: String, history mode: HistoryMode = .visit) async -> Bool {
+    public func navigate(toAddress address: String, history mode: HistoryMode = .visit) async -> Bool {
         do {
             let registry = services.registry
             guard let resolved = try await services.retryingWithPassword(for: VirtualPath.lastComponent(address), { password in
@@ -150,7 +161,7 @@ final class TabModel {
     }
 
     /// Starts TC's branch view over `roots`; entries stream in while the scan runs.
-    func expand(roots: [ResourceRef]) {
+    public func expand(roots: [ResourceRef]) {
         navigationGeneration += 1
         let generation = navigationGeneration
         let target = ExpandedListing(roots: roots)
@@ -163,9 +174,9 @@ final class TabModel {
                 for try await batch in target.entries(includeHidden: true) {
                     guard let self, generation == self.navigationGeneration else { return }
                     self.entries.append(contentsOf: batch)
-                    let unfiltered = self.showHidden ? batch : batch.filter { !$0.item.isHidden }
+                    let unfiltered = self.withoutHidden(batch)
                     self.unfilteredCount += unfiltered.count
-                    let shown = self.filter.map { filter in unfiltered.filter { self.passes($0, filter) } } ?? unfiltered
+                    let shown = self.passingFilter(unfiltered)
                     self.visibleEntries = FileSorter.merge(self.visibleEntries, with: shown, by: self.sortOrder)
                     self.summary.add(shown)
                     self.notify(.entriesAppended)
@@ -182,7 +193,8 @@ final class TabModel {
     }
 
     /// Stops a running expansion scan, keeping what was found so far.
-    func cancelLoading() -> Bool {
+    @discardableResult
+    public func cancelLoading() -> Bool {
         guard isLoading else { return false }
         loadTask?.cancel()
         loadTask = nil
@@ -192,7 +204,7 @@ final class TabModel {
     }
 
     /// Re-reads the listing; `select` puts the cursor on another row (after a rename or delete).
-    func refresh(select: ResourceRef? = nil) async {
+    public func refresh(select: ResourceRef? = nil) async {
         if let location = listing.location {
             await navigate(to: location, select: select ?? cursor, history: .none)
         } else if let expanded = listing as? ExpandedListing {
@@ -202,12 +214,12 @@ final class TabModel {
 
     /// "Go up": parent folder, archive's containing folder, or the current row's container in
     /// an expansion.
-    func goBack(from current: ListingEntry?) async {
+    public func goBack(from current: ListingEntry?) async {
         guard let back = listing.backNavigation(from: current) else { return }
         await navigate(to: back.target, select: back.select)
     }
 
-    func goBackInHistory() async {
+    public func goBackInHistory() async {
         // An expansion isn't a history entry: "back" just returns to where it started.
         if isExpanded, let expansionOrigin {
             await navigate(toAddress: expansionOrigin, history: .none)
@@ -217,13 +229,13 @@ final class TabModel {
         await navigate(toAddress: target, history: .none)
     }
 
-    func goForwardInHistory() async {
+    public func goForwardInHistory() async {
         guard let target = history.goForward(from: address) else { return }
         await navigate(toAddress: target, history: .none)
     }
 
-    var canGoBackInHistory: Bool { !history.back.isEmpty || (isExpanded && expansionOrigin != nil) }
-    var canGoForwardInHistory: Bool { !history.forward.isEmpty }
+    public var canGoBackInHistory: Bool { !history.back.isEmpty || (isExpanded && expansionOrigin != nil) }
+    public var canGoForwardInHistory: Bool { !history.forward.isEmpty }
 
     private func commit(_ newListing: any ListingSource, entries newEntries: [ListingEntry], select: ResourceRef?, history mode: HistoryMode) {
         loadTask?.cancel()
@@ -266,10 +278,10 @@ final class TabModel {
 
     // MARK: - Folder sizes
 
-    func isCalculatingSize(of folder: ResourceRef) -> Bool { folderSizeTasks[folder] != nil }
+    public func isCalculatingSize(of folder: ResourceRef) -> Bool { folderSizeTasks[folder] != nil }
 
     /// Space on a folder: adds up everything inside it, like `du`, in the background.
-    func calculateSize(of folder: ResourceRef) {
+    public func calculateSize(of folder: ResourceRef) {
         guard folderSizeTasks[folder] == nil else { return }
         folderSizeTasks[folder] = Task { [weak self] in
             let result: Int64?
@@ -299,7 +311,7 @@ final class TabModel {
 
     /// Sets the quick filter from typed text; empty text removes it. A regular expression that
     /// doesn't compile (yet) keeps the previous filter and reports `filterError`.
-    func setFilter(_ text: String, mode: NameFilter.Mode) {
+    public func setFilter(_ text: String, mode: NameFilter.Mode) {
         let new: NameFilter?
         let problem: String?
         do {
@@ -319,11 +331,11 @@ final class TabModel {
         notify(.filterChanged)
     }
 
-    func clearFilter() { setFilter("", mode: .terms) }
+    public func clearFilter() { setFilter("", mode: .terms) }
 
     /// Whether the quick filter keeps `entry`: its name matches. In tree mode an open folder
     /// also stays when something inside it stays, so matches deeper down keep their path.
-    func passes(_ entry: ListingEntry, _ filter: NameFilter) -> Bool {
+    private func passes(_ entry: ListingEntry, _ filter: NameFilter) -> Bool {
         if filter.matches(entry.item.name) { return true }
         let folder = entry.resource
         guard viewMode == .tree, entry.item.kind == .directory, expandedNodes.contains(folder),
@@ -334,13 +346,41 @@ final class TabModel {
         }
     }
 
+    private func withoutHidden(_ entries: [ListingEntry]) -> [ListingEntry] {
+        showHidden ? entries : entries.filter { !$0.item.isHidden }
+    }
+
+    private func passingFilter(_ entries: [ListingEntry]) -> [ListingEntry] {
+        filter.map { filter in entries.filter { passes($0, filter) } } ?? entries
+    }
+
     private func rebuildDisplayed() {
-        let unfiltered = showHidden ? entries : entries.filter { !$0.item.isHidden }
+        let unfiltered = withoutHidden(entries)
         unfilteredCount = unfiltered.count
-        let shown = filter.map { filter in unfiltered.filter { passes($0, filter) } } ?? unfiltered
-        visibleEntries = FileSorter.sort(shown, by: sortOrder)
+        visibleEntries = FileSorter.sort(passingFilter(unfiltered), by: sortOrder)
         summary = EntrySummary()
         summary.add(visibleEntries)
+    }
+
+    // MARK: - Tree mode
+
+    /// The listed children of an opened folder, if already read for this listing.
+    public func cachedChildren(of folder: ResourceRef) -> [FileItem]? { treeChildren[folder] }
+
+    /// Reads an opened folder's children once per listing (collapsing, re-opening and re-sorting
+    /// reuse them).
+    public func children(of folder: ResourceRef) async throws -> [FileItem] {
+        if let cached = treeChildren[folder] { return cached }
+        let generation = navigationGeneration
+        let items = try await folder.provider.list(folder.path)
+        if generation == navigationGeneration { treeChildren[folder] = items }
+        return items
+    }
+
+    /// An opened folder's rows: hidden files and the quick filter applied, in display order.
+    public func displayedChildren(of folder: ResourceRef, items: [FileItem]) -> [ListingEntry] {
+        let entries = items.map { ListingEntry(item: $0, provider: folder.provider, container: folder) }
+        return FileSorter.sort(passingFilter(withoutHidden(entries)), by: sortOrder)
     }
 
     private func notify(_ change: Change) {
@@ -349,16 +389,18 @@ final class TabModel {
 }
 
 /// File/folder counts and total file size of a set of rows.
-struct EntrySummary {
-    var files = 0
-    var folders = 0
-    var bytes: Int64 = 0
+public struct EntrySummary: Sendable, Equatable {
+    public var files = 0
+    public var folders = 0
+    public var bytes: Int64 = 0
 
-    mutating func add(_ entries: some Sequence<ListingEntry>) {
+    public init() {}
+
+    public mutating func add(_ entries: some Sequence<ListingEntry>) {
         for entry in entries { add(entry.item) }
     }
 
-    mutating func add(_ item: FileItem) {
+    public mutating func add(_ item: FileItem) {
         if item.isDirectoryLike {
             folders += 1
         } else {

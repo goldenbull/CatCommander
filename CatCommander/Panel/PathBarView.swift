@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CatCore
 
 /// [folder browser ▾] [ editable address ] [history ▾]
@@ -98,9 +99,10 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     }
 }
 
-/// Finder-style column browser in a popover for picking a local folder.
+/// Finder-style column browser in a popover for picking a local folder. Takes the keyboard while
+/// it shows: arrows move, Enter picks, Esc closes.
 @MainActor
-final class FolderBrowserController: NSViewController, NSBrowserDelegate {
+final class FolderBrowserController: NSViewController, NSBrowserDelegate, NSPopoverDelegate, KeyboardOwner {
     private final class Node {
         let path: String
         let name: String
@@ -113,15 +115,23 @@ final class FolderBrowserController: NSViewController, NSBrowserDelegate {
             self.showHidden = showHidden
         }
 
+        /// The subfolders (and links to folders), not packages. Read with the attributes it needs
+        /// in one call, since NSBrowser asks synchronously.
         var children: [Node] {
             if let cachedChildren { return cachedChildren }
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: path)) ?? []
-            let folders = names.compactMap { name -> Node? in
-                guard showHidden || !name.hasPrefix(".") else { return nil }
-                let full = VirtualPath.join(path, name)
-                guard let item = try? LocalFileSystemProvider.shared.item(at: full), item.isDirectoryLike,
-                      showHidden || !item.isHidden else { return nil }
-                return Node(path: full, name: name, showHidden: showHidden)
+            let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isHiddenKey, .isSymbolicLinkKey]
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: URL(filePath: path, directoryHint: .isDirectory), includingPropertiesForKeys: keys,
+                options: showHidden ? [] : [.skipsHiddenFiles])) ?? []
+            let folders = urls.compactMap { url -> Node? in
+                guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isPackage != true else { return nil }
+                var isFolder = values.isDirectory == true
+                if values.isSymbolicLink == true {
+                    isFolder = (try? url.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                }
+                guard isFolder, showHidden || values.isHidden != true else { return nil }
+                let name = url.lastPathComponent
+                return Node(path: VirtualPath.join(path, name), name: name, showHidden: showHidden)
             }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             cachedChildren = folders
             return folders
@@ -130,8 +140,12 @@ final class FolderBrowserController: NSViewController, NSBrowserDelegate {
 
     private let root: Node
     private let startPath: String
-    private let browser = ChooserBrowser()
+    private let browser = NSBrowser()
+    private var popover: NSPopover?
+    private var chose = false
     var onChoose: ((String) -> Void)?
+    /// Closed without choosing (Esc, a click outside).
+    var onDismiss: (() -> Void)?
 
     init(startPath: String, showHidden: Bool) {
         self.root = Node(path: "/", name: "/", showHidden: showHidden)
@@ -144,6 +158,7 @@ final class FolderBrowserController: NSViewController, NSBrowserDelegate {
 
     override func loadView() {
         browser.frame = NSRect(x: 0, y: 0, width: 720, height: 360)
+        browser.setCellClass(CenteredBrowserCell.self)
         browser.delegate = self
         browser.maxVisibleColumns = 4
         browser.minColumnWidth = 160
@@ -151,8 +166,36 @@ final class FolderBrowserController: NSViewController, NSBrowserDelegate {
         browser.allowsEmptySelection = false
         browser.target = self
         browser.doubleAction = #selector(choose)
-        browser.onEnter = { [weak self] in self?.choose() }
         view = browser
+    }
+
+    func show(relativeTo rect: NSRect, of view: NSView, preferredEdge: NSRectEdge) {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = self
+        popover.delegate = self
+        self.popover = popover
+        KeyDispatcher.current?.beginKeyboardOwnership(self)
+        popover.show(relativeTo: rect, of: view, preferredEdge: preferredEdge)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover = nil
+        KeyDispatcher.current?.endKeyboardOwnership(self)
+        if !chose { onDismiss?() }
+    }
+
+    func handleKey(_ event: NSEvent) -> Bool {
+        if event.modifierFlags.contains(.command) { return false }
+        switch Int(event.keyCode) {
+        case kVK_Return, kVK_ANSI_KeypadEnter: choose()
+        case kVK_Escape: popover?.close()
+        default:
+            // The browser's focused column (arrows, typing to jump).
+            let responder = view.window?.firstResponder as? NSView ?? browser
+            responder.keyDown(with: event)
+        }
+        return true
     }
 
     override func viewWillAppear() {
@@ -180,6 +223,8 @@ final class FolderBrowserController: NSViewController, NSBrowserDelegate {
 
     @objc private func choose() {
         guard let node = browser.item(at: browser.selectionIndexPath ?? IndexPath()) as? Node else { return }
+        chose = true
+        popover?.close()
         onChoose?(node.path)
     }
 
@@ -200,15 +245,33 @@ final class FolderBrowserController: NSViewController, NSBrowserDelegate {
     }
 }
 
-/// NSBrowser that reports Enter (choose the selected folder).
-final class ChooserBrowser: NSBrowser {
-    var onEnter: (() -> Void)?
+/// NSBrowserCell places its title near the top of a row taller than the text, and moving the
+/// frame it draws in doesn't move the title by a fixed amount. So this draws the title itself,
+/// its line centered in the row, and lets NSBrowserCell draw only the arrow.
+private final class CenteredBrowserCell: NSBrowserCell {
+    private static let layout = NSLayoutManager()
+    /// The arrow's area at the right edge, a little wider than the 6-point image.
+    private static let arrowWidth: CGFloat = 12
 
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 || event.keyCode == 76 {
-            onEnter?()
-        } else {
-            super.keyDown(with: event)
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        if !isLeaf {
+            NSGraphicsContext.saveGraphicsState()
+            NSRect(x: cellFrame.maxX - Self.arrowWidth, y: cellFrame.minY,
+                   width: Self.arrowWidth + 4, height: cellFrame.height).clip()
+            super.drawInterior(withFrame: cellFrame, in: controlView)
+            NSGraphicsContext.restoreGraphicsState()
         }
+
+        let font = font ?? .systemFont(ofSize: NSFont.systemFontSize)
+        let lineHeight = ceil(Self.layout.defaultLineHeight(for: font))
+        let title = titleRect(forBounds: cellFrame)
+        let textRect = NSRect(x: title.minX + 2, y: cellFrame.minY + ((cellFrame.height - lineHeight) / 2).rounded(.down),
+                              width: max(0, title.width - 4), height: lineHeight)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let color: NSColor = !isEnabled ? .disabledControlTextColor
+            : interiorBackgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .controlTextColor
+        (stringValue as NSString).draw(with: textRect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                       attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
     }
 }

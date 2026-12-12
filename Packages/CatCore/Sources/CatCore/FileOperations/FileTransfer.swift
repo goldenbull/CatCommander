@@ -9,19 +9,22 @@ public enum TransferKind: Sendable {
 }
 
 /// Where a copy/move goes: into `directory`, under the source's own name or `newName` (only for
-/// a single source).
+/// a single source). `createsDirectory`: the folder doesn't exist yet and the transfer creates
+/// it (with any missing parents) once it starts copying.
 public struct TransferTarget: Sendable, Equatable {
     public let directory: URL
     public let newName: String?
+    public let createsDirectory: Bool
 
-    public init(directory: URL, newName: String? = nil) {
+    public init(directory: URL, newName: String? = nil, createsDirectory: Bool = false) {
         self.directory = directory
         self.newName = newName
+        self.createsDirectory = createsDirectory
     }
 
     /// Reads a target typed in the copy/move dialog, TC-style: an existing folder means "into
     /// it"; otherwise one source is copied under that name (its parent must exist), and several
-    /// sources go into a folder of that name, created on the way.
+    /// sources go into a folder of that name, which the transfer creates. Changes nothing on disk.
     public static func resolve(typed: String, sourceCount: Int) throws -> TransferTarget {
         let path = ProviderRegistry.expandTilde(typed.trimmingCharacters(in: .whitespaces))
         guard path.hasPrefix("/") else { throw FileSystemError.failed("The target must be an absolute path: \(typed)") }
@@ -38,8 +41,7 @@ public struct TransferTarget: Sendable, Equatable {
                   isDirectory.boolValue else { throw FileSystemError.notFound(parent.path(percentEncoded: false)) }
             return TransferTarget(directory: parent, newName: url.lastPathComponent)
         }
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return TransferTarget(directory: url)
+        return TransferTarget(directory: url, createsDirectory: true)
     }
 }
 
@@ -80,13 +82,18 @@ public struct TransferHandlers: Sendable {
     public var error: @Sendable (_ name: String, _ error: any Error) async -> (ErrorResolution, applyToAll: Bool)
     /// Called from the transfer's thread, at most every 50 ms plus once at the end.
     public var progress: @Sendable (TransferProgress) -> Void
+    /// The password of an archive whose entries are encrypted (its name, whether the last one
+    /// was wrong). Nil cancels the transfer.
+    public var password: @Sendable (_ archiveName: String, _ wrongPassword: Bool) async -> String?
 
     public init(conflict: @escaping @Sendable (TransferConflict) async -> (ConflictResolution, applyToAll: Bool),
                 error: @escaping @Sendable (String, any Error) async -> (ErrorResolution, applyToAll: Bool),
-                progress: @escaping @Sendable (TransferProgress) -> Void) {
+                progress: @escaping @Sendable (TransferProgress) -> Void,
+                password: @escaping @Sendable (String, Bool) async -> String? = { _, _ in nil }) {
         self.conflict = conflict
         self.error = error
         self.progress = progress
+        self.password = password
     }
 }
 
@@ -121,9 +128,9 @@ public final class FileTransfer: Sendable {
             throw FileSystemError.failed("Several items can only go into a folder")
         }
         if let newName = target.newName { try FileNames.validate(newName) }
-        let directory = target.directory.standardizedFileURL.path(percentEncoded: false).trimmingSuffix("/")
+        let directory = LocalFileSystemProvider.path(of: target.directory)
         for source in sources {
-            guard let local = source.localURL?.standardizedFileURL.path(percentEncoded: false).trimmingSuffix("/") else {
+            guard let local = source.localURL.map(LocalFileSystemProvider.path(of:)) else {
                 if kind == .move { throw FileSystemError.unsupported("Items inside archives can only be copied, not moved") }
                 continue
             }
@@ -197,6 +204,10 @@ private final class TransferRunner: @unchecked Sendable {
             roots.append(node)
         }
         report(force: true)
+        // Only now, so a failed scan leaves nothing behind.
+        if transfer.target.createsDirectory {
+            try FileManager.default.createDirectory(at: transfer.target.directory, withIntermediateDirectories: true)
+        }
 
         do {
             for root in roots {
@@ -321,10 +332,12 @@ private final class TransferRunner: @unchecked Sendable {
         if let local = node.resource.localURL {
             source = local
         } else if let provider = node.resource.provider as? any ExtractingProvider {
-            source = try await provider.extractToTemporaryFile(node.resource.path)
+            source = try await extract(node, from: provider)
         } else {
             throw FileSystemError.unsupported("\(node.item.name) can't be copied from here")
         }
+        // An extracted copy is only needed until it has been copied.
+        defer { if node.resource.localURL == nil { try? FileManager.default.removeItem(at: source) } }
         let base = progress.doneBytes
         let status = FileCopier.copy(from: source, to: destination, cancel: cancelFlag) { [weak self] copied in
             guard let self else { return }
@@ -340,6 +353,28 @@ private final class TransferRunner: @unchecked Sendable {
         }
         if node.resource.localURL == nil, let modified = node.item.modified {
             try? FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: destination.path(percentEncoded: false))
+        }
+    }
+
+    /// An archive entry as a temporary file, asking for the archive's password when the entry is
+    /// encrypted (the archive remembers it, so that's once per archive).
+    private func extract(_ node: TransferNode, from provider: any ExtractingProvider) async throws -> URL {
+        var asked = false
+        while true {
+            do {
+                return try await provider.extractToTemporaryFile(node.resource.path)
+            } catch let error as FileSystemError {
+                let wrong: Bool
+                switch error {
+                case .passwordRequired: wrong = asked
+                case .wrongPassword: wrong = true
+                default: throw error
+                }
+                guard let archive = provider as? ArchiveFileSystemProvider else { throw error }
+                guard let password = await handlers.password(archive.displayName, wrong) else { throw CancellationError() }
+                archive.currentPassword = password
+                asked = true
+            }
         }
     }
 

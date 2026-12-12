@@ -1,9 +1,10 @@
 import AppKit
 import CatCore
 
-/// A menu whose items show their shortcuts but never fire from the keyboard: bound keys reach
-/// commands only through `KeyDispatcher`, so a chord has exactly one path (lesson 8 of the
-/// Avalonia version - menu key equivalents silently bypassing the shortcut system).
+/// A menu whose items show their shortcuts but shouldn't fire from the keyboard: bound keys
+/// reach commands only through `KeyDispatcher`. AppKit doesn't always ask this method (it
+/// matches shortcuts for sheets without it); `CommandRouter.validateMenuItem` is what makes
+/// sure.
 final class CommandMenu: NSMenu {
     override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 }
@@ -36,7 +37,8 @@ enum MenuBuilder {
             [.refresh],
         ])))
         mainMenu.addItem(submenuItem(builder.commandMenu("Go", [
-            [.goBackToParentFolder, .goBackInHistory, .goForwardInHistory],
+            [.stepIntoFolder, .stepOutOfFolder, .goBackToParentFolder],
+            [.goBackInHistory, .goForwardInHistory],
             [.gotoFirstItem, .gotoLastItem, .pageUp, .pageDown],
             [.goHome, .focusPathBar, .showFavorites, .showHistory],
         ])))
@@ -48,6 +50,19 @@ enum MenuBuilder {
         mainMenu.addItem(submenuItem(windowMenu))
         NSApp.windowsMenu = windowMenu
         return mainMenu
+    }
+
+    /// A menu item that performs `command` and shows its first shortcut.
+    static func commandItem(_ command: Command, title: String? = nil, keymap: Keymap, router: CommandRouter) -> NSMenuItem {
+        let item = NSMenuItem(title: title ?? command.title, action: #selector(CommandRouter.performCommand(_:)), keyEquivalent: "")
+        item.target = router
+        item.representedObject = command.rawValue
+        if let chord = keymap.primaryChord(for: command) {
+            let equivalent = KeyEventTranslator.menuKeyEquivalent(for: chord)
+            item.keyEquivalent = equivalent.key
+            item.keyEquivalentModifierMask = equivalent.modifiers
+        }
+        return item
     }
 
     private static func submenuItem(_ menu: NSMenu) -> NSMenuItem {
@@ -66,15 +81,7 @@ enum MenuBuilder {
         }
 
         func commandItem(_ command: Command) -> NSMenuItem {
-            let item = NSMenuItem(title: command.title, action: #selector(CommandRouter.performCommand(_:)), keyEquivalent: "")
-            item.target = router
-            item.representedObject = command.rawValue
-            if let chord = keymap.primaryChord(for: command) {
-                let equivalent = KeyEventTranslator.menuKeyEquivalent(for: chord)
-                item.keyEquivalent = equivalent.key
-                item.keyEquivalentModifierMask = equivalent.modifiers
-            }
-            return item
+            MenuBuilder.commandItem(command, keymap: keymap, router: router)
         }
 
         func commandMenu(_ title: String, _ groups: [[Command]]) -> NSMenu {

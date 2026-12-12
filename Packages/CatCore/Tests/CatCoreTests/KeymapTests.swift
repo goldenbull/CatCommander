@@ -142,6 +142,8 @@ struct DefaultKeymapTests {
         let keymap = Keymap()
         #expect(keymap.command(for: KeyChord(.backspace)) == .delete)
         #expect(keymap.command(for: KeyChord(.backspace, .shift)) == .deletePermanently)
-        #expect(keymap.command(for: KeyChord(.left)) == .goBackToParentFolder)
+        #expect(keymap.command(for: KeyChord(.left)) == .stepOutOfFolder)
+        #expect(keymap.command(for: KeyChord(.right)) == .stepIntoFolder)
+        #expect(keymap.command(for: KeyChord(.enter)) == .goIntoCurrentFolder)
     }
 }

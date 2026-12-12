@@ -71,7 +71,8 @@ final class FileOperationsUI {
                 error: { name, error in await self.askError(name, error, kind: transfer.kind, sheet: sheet) },
                 progress: { progress in
                     DispatchQueue.main.async { MainActor.assumeIsolated { sheet.update(progress) } }
-                })
+                },
+                password: { name, wrong in await self.askPassword(name, wrong: wrong, sheet: sheet) })
             return try await transfer.run(handlers: handlers)
         }
         sheet.onCancel = { task.cancel() }
@@ -115,6 +116,12 @@ final class FileOperationsUI {
         case .alertSecondButtonReturn: return (.skip, all)
         default: return (.cancel, false)
         }
+    }
+
+    private func askPassword(_ archiveName: String, wrong: Bool, sheet: ProgressSheet) async -> String? {
+        show(sheet)
+        let host = sheet.window?.sheetParent != nil ? sheet.window : window
+        return await PasswordPrompt.ask(for: archiveName, wrongPassword: wrong, in: host)
     }
 
     private func askError(_ name: String, _ error: any Error, kind: TransferKind, sheet: ProgressSheet) async -> (ErrorResolution, applyToAll: Bool) {

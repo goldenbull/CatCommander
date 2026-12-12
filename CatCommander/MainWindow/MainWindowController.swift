@@ -17,6 +17,10 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     /// The open tabs, saved shortly after each change and on quit, restored on launch.
     private static let sessionKey = "WindowSession"
     private var sessionSave: Task<Void, Never>?
+    /// A copy, move, paste, delete or new folder is under way (asking, then running). File
+    /// operations go one at a time: the progress sheet only appears after a moment, and a
+    /// second F5 or F8 in that moment would start another on the same files.
+    private var operationRunning = false
 
     init(services: AppServices) {
         self.services = services
@@ -145,7 +149,13 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
 
     // MARK: - CommandHandler
 
+    /// Commands that start a file operation; one runs at a time.
+    private static let operationCommands: Set<Command> = [
+        .copy, .move, .delete, .deletePermanently, .createDirectory, .pasteFiles, .pasteFilesAsMove,
+    ]
+
     func canPerform(_ command: Command) -> Bool {
+        if operationRunning && Self.operationCommands.contains(command) { return false }
         switch command {
         case .switchPanel: return true
         case .openCurrentFolderInLeftPanel:
@@ -230,6 +240,15 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         entry.resource.provider is LocalFileSystemProvider
     }
 
+    /// Runs one file operation, keeping others unavailable until it's done.
+    private func runOperation(_ body: @escaping @MainActor () async -> Void) {
+        operationRunning = true
+        Task { [self] in
+            defer { operationRunning = false }
+            await body()
+        }
+    }
+
     /// F5/F6: marked items (or the cursor's) into the other panel's folder, or wherever the
     /// dialog says.
     private func transfer(_ kind: TransferKind) {
@@ -237,10 +256,11 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         let entries = source.fileList.targetEntries
         var suggested = other.activeTab.location.flatMap { $0.provider is LocalFileSystemProvider ? $0.path : nil } ?? ""
         if !suggested.isEmpty, !suggested.hasSuffix("/") { suggested += "/" }
-        Task {
+        runOperation { [self] in
             guard let typed = await fileOperations.askTarget(kind: kind, sources: entries, suggested: suggested) else { return }
             do {
-                let target = try TransferTarget.resolve(typed: typed, sourceCount: entries.count)
+                let count = entries.count
+                let target = try await offMainThread { try TransferTarget.resolve(typed: typed, sourceCount: count) }
                 let transfer = FileTransfer(kind: kind, sources: entries.map(\.resource), target: target)
                 try transfer.validate()
                 let result = try await fileOperations.run(transfer)
@@ -277,15 +297,15 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         guard !clipboard.urls.isEmpty else { return }
         let kind: TransferKind = asMove || clipboard.isCut ? .move : .copy
         let local = services.registry.local
-        let sources = clipboard.urls.map { ResourceRef(local, Self.plainPath($0)) }
-        let folderPath = Self.plainPath(folder)
+        let sources = clipboard.urls.map { local.ref($0) }
+        let folderPath = LocalFileSystemProvider.path(of: folder)
         let here = sources.filter { VirtualPath.parent(of: $0.path) == folderPath }
         let elsewhere = sources.filter { VirtualPath.parent(of: $0.path) != folderPath }
         guard kind == .copy || !elsewhere.isEmpty else {
             services.notify("Already in this folder")
             return
         }
-        Task {
+        runOperation { [self] in
             var select: ResourceRef?
             var skipped = 0
             var cancelled = false
@@ -329,18 +349,11 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         }
     }
 
-    /// A local URL's path as panels write it: no trailing "/" (except the root).
-    private static func plainPath(_ url: URL) -> String {
-        var path = url.standardizedFileURL.path(percentEncoded: false)
-        if path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        return path
-    }
-
     /// F8: to the Trash; Shift+F8: deleted for good. Both ask first.
     private func delete(permanently: Bool) {
         let panel = activePanel, other = inactivePanel
         let entries = panel.fileList.targetEntries
-        Task {
+        runOperation { [self] in
             guard await fileOperations.confirmDelete(entries, permanently: permanently) else { return }
             let next = panel.fileList.cursorAfterRemoving(Set(entries.map(\.resource)))
             do {
@@ -357,10 +370,10 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     private func createDirectory() {
         let panel = activePanel, other = inactivePanel
         guard let location = panel.activeTab.location, let directory = location.localURL else { return }
-        Task {
+        runOperation { [self] in
             guard let name = await fileOperations.askFolderName(in: location.name.isEmpty ? location.path : location.name) else { return }
             do {
-                let created = try LocalFileActions.createDirectory(named: name, in: directory)
+                let created = try await offMainThread { try LocalFileActions.createDirectory(named: name, in: directory) }
                 panel.refreshActiveTab(select: ResourceRef(location.provider, VirtualPath.join(location.path, created.lastPathComponent)))
                 other.refreshActiveTab()
             } catch {
@@ -380,10 +393,7 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     func openTab(folder: URL, select: URL?) {
         let local = services.registry.local
         let panel = activePanel
-        var path = folder.path(percentEncoded: false)
-        if path.count > 1, path.hasSuffix("/") { path.removeLast() }
-        panel.openTab(location: ResourceRef(local, path),
-                      select: select.map { ResourceRef(local, $0.path(percentEncoded: false)) })
+        panel.openTab(location: local.ref(folder), select: select.map(local.ref))
         window?.makeKeyAndOrderFront(nil)
         panel.fileList.focus()
     }

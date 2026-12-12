@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
     let configManager = ConfigManager(location: .resolve())
     let router = CommandRouter()
     private(set) lazy var services = AppServices(registry: ProviderRegistry(), router: router)
-    private(set) lazy var keyDispatcher = KeyDispatcher(keymap: Keymap(), router: router)
+    private(set) lazy var keyDispatcher = KeyDispatcher(services: services)
     private(set) lazy var systemKeys = SystemKeyInterceptor(dispatcher: keyDispatcher)
     private var mainWindowController: MainWindowController?
     private var shortcutsWindow: ShortcutsWindowController?
@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Log.app.info("CatCommander starting, config at \(self.configManager.location.configFile.path, privacy: .public)")
         router.appHandler = self
+        TemporaryFiles.removeStale()
         // Container formats, registered at compile time (decision H).
         services.registry.register(ZipPlugin())
         services.registry.register(SevenZipPlugin())
@@ -50,7 +51,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
 
     private func apply(_ config: AppConfig) {
         services.apply(config)
-        keyDispatcher.keymap = services.keymap
         NSApp.mainMenu = MenuBuilder.build(keymap: services.keymap, router: router)
         mainWindowController?.apply(config: config, keymap: services.keymap)
         systemKeys.setEnabled(config.systemInterception)
@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, CommandHandler {
 
     func applicationWillTerminate(_ notification: Notification) {
         mainWindowController?.saveSession()
+        TemporaryFiles.removeAll()
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {

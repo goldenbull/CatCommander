@@ -5,6 +5,12 @@ public enum Command: String, CaseIterable, Sendable, Codable {
     // Navigation
     case goIntoCurrentFolder
     case goBackToParentFolder
+    /// Right: in tree mode opens the row's folder node (or moves to its first child); elsewhere
+    /// enters folders and archives but, unlike Open, never opens files.
+    case stepIntoFolder
+    /// Left: in tree mode closes the open node (or moves to its parent row); elsewhere, and at
+    /// the top level, the enclosing folder.
+    case stepOutOfFolder
     case goBackInHistory
     case goForwardInHistory
     case gotoFirstItem
@@ -81,6 +87,8 @@ public enum Command: String, CaseIterable, Sendable, Codable {
         switch self {
         case .goIntoCurrentFolder: "Open"
         case .goBackToParentFolder: "Enclosing Folder"
+        case .stepIntoFolder: "Expand or Enter Folder"
+        case .stepOutOfFolder: "Collapse or Enclosing Folder"
         case .goBackInHistory: "Back"
         case .goForwardInHistory: "Forward"
         case .gotoFirstItem: "First Item"

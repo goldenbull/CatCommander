@@ -3,8 +3,9 @@
 /// app switcher and cannot be taken reliably.
 public enum DefaultKeymap {
     public static let bindings: [Command: [String]] = [
-        .goIntoCurrentFolder: ["Enter", "Right"],
-        .goBackToParentFolder: ["Left"],
+        .goIntoCurrentFolder: ["Enter"],
+        .stepIntoFolder: ["Right"],
+        .stepOutOfFolder: ["Left"],
         .goBackInHistory: ["Opt+Left"],
         .goForwardInHistory: ["Opt+Right"],
         .gotoFirstItem: ["Home"],
