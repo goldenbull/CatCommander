@@ -65,6 +65,11 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
 fi
 
 echo "🔨 Building $CONFIGURATION configuration..."
+# PLzmaSDK compiles 7-Zip's ARM64 LZMA decoder (src/Asm/arm64/LzmaDecOpt.S) although its C code
+# never calls it (Z7_LZMA_DEC_OPT is not defined). The linker then prints "could not associate
+# debug note to atom" for each assembler constant in it, about 60 lines per build. They're harmless
+# and can't be fixed from here, so they're counted and hidden; every other line is shown. With
+# pipefail, a failed build still stops the script.
 xcodebuild \
     -project "$PROJECT_DIR/$APP_NAME.xcodeproj" \
     -scheme "$APP_NAME" \
@@ -73,7 +78,10 @@ xcodebuild \
     -derivedDataPath "$DERIVED_DATA" \
     "${SIGN_ARGS[@]}" \
     -quiet \
-    build
+    build 2>&1 \
+    | awk '/ld: warning: could not associate debug note to atom/ { hidden++; next }
+           { print; fflush() }
+           END { if (hidden) printf "   (hid %d harmless linker warnings from PLzmaSDK'"'"'s unused ARM64 assembly)\n", hidden }'
 
 echo "📦 Copying app bundle..."
 ditto "$DERIVED_DATA/Build/Products/$CONFIGURATION/$APP_NAME.app" "$APP_BUNDLE"

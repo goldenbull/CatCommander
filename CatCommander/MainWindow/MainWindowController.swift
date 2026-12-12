@@ -125,11 +125,13 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         content.banner.show(message)
     }
 
-    /// Persistent hint in the left status bar while system shortcuts lack their permission.
+    /// A warning across the top of the window while system shortcuts lack their permission.
     func showInterceptionHint(_ visible: Bool, action: @escaping () -> Void) {
-        leftPanel.statusBar.showHint(visible ? "System shortcuts off" : nil,
-                                     tooltip: "CatCommander needs the Accessibility permission to handle keys the system takes first (Ctrl+arrows, F3/F4). Click to set it up.",
-                                     action: action)
+        content.warningBar.show(
+            visible ? "System shortcuts are off: Ctrl+arrows, F3 and F4 go to macOS instead of CatCommander." : nil,
+            buttonTitle: "Turn On…",
+            toolTip: "CatCommander needs the Accessibility permission to handle keys the system takes first.",
+            action: action)
     }
 
     // MARK: - PanelHost
@@ -152,6 +154,7 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     /// Commands that start a file operation; one runs at a time.
     private static let operationCommands: Set<Command> = [
         .copy, .move, .delete, .deletePermanently, .createDirectory, .pasteFiles, .pasteFilesAsMove,
+        .compress, .extractArchive,
     ]
 
     func canPerform(_ command: Command) -> Bool {
@@ -176,6 +179,12 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
             return !entries.isEmpty && entries.allSatisfy(Self.isLocal)
         case .pasteFiles, .pasteFilesAsMove:
             return pasteFolder != nil && FileClipboard.hasFiles
+        case .compress:
+            let entries = activePanel.fileList.targetEntries
+            return !entries.isEmpty && entries.allSatisfy(Self.isLocal) && !services.registry.archiveWriters.isEmpty
+        case .extractArchive:
+            let entries = activePanel.fileList.targetEntries
+            return !entries.isEmpty && entries.allSatisfy(isArchive) && !extractChoices(for: entries).isEmpty
         case .openTerminal:
             return terminalFolder != nil
         case .openFind:
@@ -218,6 +227,14 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         case .pasteFiles, .pasteFilesAsMove:
             guard canPerform(command) else { return false }
             paste(asMove: command == .pasteFilesAsMove)
+            return true
+        case .compress:
+            guard canPerform(command) else { return false }
+            compress()
+            return true
+        case .extractArchive:
+            guard canPerform(command) else { return false }
+            extract()
             return true
         case .openTerminal:
             guard let folder = terminalFolder else { return false }
@@ -382,6 +399,121 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
         }
     }
 
+    // MARK: - Archives
+
+    /// An archive the app can open (zip, 7z, ...), on disk or inside another archive.
+    private func isArchive(_ entry: ListingEntry) -> Bool {
+        services.registry.isContainer(entry.item, in: entry.resource.provider)
+    }
+
+    /// Opt+F5: packs the marked items (or the cursor's) into a new archive, by default in the
+    /// active panel's folder and named after the item or its folder.
+    private func compress() {
+        let panel = activePanel, other = inactivePanel
+        let entries = panel.fileList.targetEntries
+        let urls = entries.compactMap(\.resource.localURL)
+        let formats = services.registry.archiveWriters
+        guard let format = formats.first, let firstURL = urls.first else { return }
+        let folder = terminalFolder ?? firstURL.deletingLastPathComponent()
+        let name = ArchiveCompression.fileName(ArchiveCompression.suggestedBaseName(for: urls), format: format)
+        let suggested = folder.appending(path: name).path(percentEncoded: false)
+        runOperation { [self] in
+            guard let answer = await fileOperations.askCompress(sources: entries, suggestedPath: suggested, formats: formats) else { return }
+            var select: ResourceRef?
+            do {
+                let destination = try await offMainThread { try ArchiveCompression.resolveDestination(typed: answer.path, format: answer.format) }
+                let compression = ArchiveCompression(sources: entries.map(\.resource), destination: destination, format: answer.format)
+                try compression.validate()
+                let result = try await fileOperations.run(compression)
+                panel.fileList.unmark(result.completed)
+                if result.cancelled {
+                    services.notify("Compress cancelled")
+                } else if result.skipped > 0 {
+                    services.notify("\(result.skipped) item\(result.skipped == 1 ? "" : "s") skipped")
+                }
+                if !result.cancelled, FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)),
+                   let location = panel.activeTab.location,
+                   location.localURL.map(LocalFileSystemProvider.path(of:)) == LocalFileSystemProvider.path(of: destination.deletingLastPathComponent()) {
+                    select = ResourceRef(location.provider, VirtualPath.join(location.path, destination.lastPathComponent))
+                }
+            } catch {
+                services.notify(error.localizedDescription)
+            }
+            panel.refreshActiveTab(select: select)
+            other.refreshActiveTab()
+        }
+    }
+
+    /// Destinations the Extract dialog offers: next to the archives (when they're on disk, in
+    /// one folder) and the other panel's folder (when it's on disk).
+    private func extractChoices(for archives: [ListingEntry]) -> [(title: String, path: String)] {
+        var choices: [(title: String, path: String)] = []
+        let parents = Set(archives.map { $0.resource.localURL.map { LocalFileSystemProvider.path(of: $0.deletingLastPathComponent()) } })
+        if parents.count == 1, let parent = parents.first ?? nil {
+            choices.append(("Next to the archive", parent))
+        }
+        if let other = inactivePanel.activeTab.location, other.provider is LocalFileSystemProvider,
+           let url = other.localURL, !choices.contains(where: { $0.path == LocalFileSystemProvider.path(of: url) }) {
+            choices.append(("The other panel's folder", LocalFileSystemProvider.path(of: url)))
+        }
+        return choices
+    }
+
+    /// Opt+F9: extracts each marked archive (or the cursor's) into the chosen folder, through the
+    /// same copy that copying out of an archive uses.
+    private func extract() {
+        let panel = activePanel, other = inactivePanel
+        let archives = panel.fileList.targetEntries
+        let choices = extractChoices(for: archives)
+        let registry = services.registry
+        runOperation { [self] in
+            guard let typed = await fileOperations.askExtract(archives: archives, choices: choices) else { return }
+            var skipped = 0
+            var extracted: [ResourceRef] = []
+            var landed: [String] = []
+            var selections: [ObjectIdentifier: ResourceRef] = [:]
+            do {
+                let base = try await offMainThread { try ArchiveExtraction.resolveBase(typed: typed) }
+                for archive in archives {
+                    guard let root = try await services.retryingWithPassword(for: archive.item.name, { password in
+                        try await registry.enterTarget(for: archive.item, in: archive.resource.provider, password: password)
+                    }) ?? nil else {
+                        services.notify("Extract cancelled")
+                        break
+                    }
+                    let items = try await root.provider.list(root.path)
+                    guard !items.isEmpty else {
+                        services.notify("“\(archive.item.name)” is empty")
+                        continue
+                    }
+                    let target = ArchiveExtraction.target(forArchiveNamed: archive.item.name, topLevelCount: items.count, in: base)
+                    let transfer = FileTransfer(kind: .copy, sources: items.map { ResourceRef(root.provider, $0.path) }, target: target)
+                    try transfer.validate()
+                    let result = try await fileOperations.run(transfer, verb: "Extract")
+                    skipped += result.skipped
+                    if result.skipped == 0, !result.cancelled { extracted.append(archive.resource) }
+                    landed.append(items.count == 1 ? items[0].name : target.directory.lastPathComponent)
+                    if result.cancelled {
+                        services.notify("Extract cancelled")
+                        break
+                    }
+                }
+                panel.fileList.unmark(extracted)
+                if skipped > 0 { services.notify("\(skipped) item\(skipped == 1 ? "" : "s") skipped") }
+                // The cursor goes to what was extracted, in whichever panel shows the folder.
+                for showing in [panel, other] {
+                    guard let location = showing.activeTab.location, let first = landed.first,
+                          location.localURL.map(LocalFileSystemProvider.path(of:)) == LocalFileSystemProvider.path(of: base) else { continue }
+                    selections[ObjectIdentifier(showing)] = ResourceRef(location.provider, VirtualPath.join(location.path, first))
+                }
+            } catch {
+                services.notify(error.localizedDescription)
+            }
+            panel.refreshActiveTab(select: selections[ObjectIdentifier(panel)])
+            other.refreshActiveTab(select: selections[ObjectIdentifier(other)])
+        }
+    }
+
     // MARK: - Find
 
     /// The active folder; in an expansion, the folder of the row under the cursor.
@@ -518,11 +650,12 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
     }
 }
 
-/// The window's content: the quick-access bar across the top, the two panels below it, and the
-/// notice banner overlay.
+/// The window's content: the warning bar (when there's something to fix) and the quick-access bar
+/// across the top, the two panels below them, and the notice banner overlay.
 @MainActor
 final class MainContentViewController: NSViewController {
     let banner = NoticeBanner()
+    let warningBar = WarningBar()
     let quickAccessBar = QuickAccessBar()
     private let split = NSSplitViewController()
 
@@ -547,18 +680,23 @@ final class MainContentViewController: NSViewController {
         addChild(split)
         split.view.translatesAutoresizingMaskIntoConstraints = false
         banner.translatesAutoresizingMaskIntoConstraints = false
+        warningBar.translatesAutoresizingMaskIntoConstraints = false
         quickAccessBar.translatesAutoresizingMaskIntoConstraints = false
         let separator = NSBox()
         separator.boxType = .separator
         separator.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(warningBar)
         root.addSubview(quickAccessBar)
         root.addSubview(separator)
         root.addSubview(split.view)
         root.addSubview(banner)
         NSLayoutConstraint.activate([
+            warningBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            warningBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            warningBar.topAnchor.constraint(equalTo: root.topAnchor),
             quickAccessBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             quickAccessBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            quickAccessBar.topAnchor.constraint(equalTo: root.topAnchor),
+            quickAccessBar.topAnchor.constraint(equalTo: warningBar.bottomAnchor),
             separator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             separator.topAnchor.constraint(equalTo: quickAccessBar.bottomAnchor),

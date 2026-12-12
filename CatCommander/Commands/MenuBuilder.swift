@@ -22,6 +22,7 @@ enum MenuBuilder {
             [.newTab, .closeTab],
             [.copy, .move, .rename, .delete, .deletePermanently, .createDirectory],
             [.copyFilesToClipboard, .cutFilesToClipboard, .pasteFiles, .pasteFilesAsMove],
+            [.compress, .extractArchive],
             [.previewFile, .editFile, .openFind, .openBatchRename, .openTerminal],
         ])))
         mainMenu.addItem(submenuItem(builder.editMenu()))

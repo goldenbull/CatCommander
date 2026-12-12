@@ -59,22 +59,93 @@ final class FileOperationsUI {
         return text.isEmpty ? nil : text
     }
 
+    /// The archive to create: a path prefilled with `suggestedPath` (extension included) and a
+    /// format. Changing the format swaps the extension. Nil: cancelled.
+    func askCompress(sources: [ListingEntry], suggestedPath: String,
+                     formats: [any ArchiveFormatWriter]) async -> (path: String, format: any ArchiveFormatWriter)? {
+        guard !formats.isEmpty else { return nil }
+        let alert = NSAlert()
+        alert.messageText = "Compress \(Self.describe(sources)) to:"
+        alert.informativeText = "The archive is created in the folder the path names."
+        let field = Self.textField(suggestedPath, width: 460)
+        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        popup.addItems(withTitles: formats.map { "\($0.title) (.\($0.archiveExtension))" })
+        let switcher = FormatSwitcher(field: field, formats: formats)
+        popup.target = switcher
+        popup.action = #selector(FormatSwitcher.formatChanged(_:))
+        alert.accessoryView = Self.stack([Self.row("Format:", popup), field], width: 460)
+        alert.addButton(withTitle: "Compress")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        let response = await present(alert)
+        withExtendedLifetime(switcher) {}
+        guard response == .alertFirstButtonReturn else { return nil }
+        let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : (text, formats[max(popup.indexOfSelectedItem, 0)])
+    }
+
+    /// The folder to extract into, chosen from `choices` (title, folder) or typed. Nil: cancelled.
+    func askExtract(archives: [ListingEntry], choices: [(title: String, path: String)]) async -> String? {
+        guard let first = choices.first else { return nil }
+        let alert = NSAlert()
+        alert.messageText = "Extract \(Self.describe(archives)) to:"
+        alert.informativeText = archives.count == 1
+            ? "The contents go into a folder named after the archive, unless it holds just one item."
+            : "Each archive's contents go into a folder named after it, unless it holds just one item."
+        let field = Self.textField(first.path, width: 460)
+        var views: [NSView] = [field]
+        let chooser = FolderChooser(field: field, paths: choices.map(\.path))
+        if choices.count > 1 {
+            let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+            popup.addItems(withTitles: choices.map(\.title))
+            popup.target = chooser
+            popup.action = #selector(FolderChooser.choiceChanged(_:))
+            views.insert(Self.row("Into:", popup), at: 0)
+        }
+        alert.accessoryView = Self.stack(views, width: 460)
+        alert.addButton(withTitle: "Extract")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        let response = await present(alert)
+        withExtendedLifetime(chooser) {}
+        guard response == .alertFirstButtonReturn else { return nil }
+        let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
     // MARK: - Running a transfer
 
     /// Runs `transfer` with a progress sheet (shown once it takes a moment) and asks about
-    /// conflicts and errors.
-    func run(_ transfer: FileTransfer) async throws -> TransferResult {
-        let sheet = ProgressSheet(title: "\(transfer.kind == .copy ? "Copying" : "Moving") \(transfer.sources.count == 1 ? "“\(transfer.sources[0].name)”" : "\(transfer.sources.count) items")…")
-        let task = Task { [self] () -> TransferResult in
-            let handlers = TransferHandlers(
-                conflict: { conflict in await self.askConflict(conflict, sheet: sheet) },
-                error: { name, error in await self.askError(name, error, kind: transfer.kind, sheet: sheet) },
-                progress: { progress in
-                    DispatchQueue.main.async { MainActor.assumeIsolated { sheet.update(progress) } }
-                },
-                password: { name, wrong in await self.askPassword(name, wrong: wrong, sheet: sheet) })
-            return try await transfer.run(handlers: handlers)
+    /// conflicts and errors. `verb` replaces Copy/Move in the sheet and error messages.
+    func run(_ transfer: FileTransfer, verb: String? = nil) async throws -> TransferResult {
+        let verb = verb ?? transfer.kind.verb
+        let what = transfer.sources.count == 1 ? "“\(transfer.sources[0].name)”" : "\(transfer.sources.count) items"
+        let sheet = ProgressSheet(title: "\(Self.progressive(verb)) \(what)…")
+        return try await run(sheet: sheet) { [self] in
+            try await transfer.run(handlers: handlers(sheet: sheet, verb: verb))
         }
+    }
+
+    /// Runs `compression` like a transfer: progress sheet, conflict and error questions.
+    func run(_ compression: ArchiveCompression) async throws -> TransferResult {
+        let sheet = ProgressSheet(title: "Compressing into “\(compression.destination.lastPathComponent)”…")
+        return try await run(sheet: sheet) { [self] in
+            try await compression.run(handlers: handlers(sheet: sheet, verb: "Compress"))
+        }
+    }
+
+    private func handlers(sheet: ProgressSheet, verb: String) -> TransferHandlers {
+        TransferHandlers(
+            conflict: { conflict in await self.askConflict(conflict, sheet: sheet) },
+            error: { name, error in await self.askError(name, error, verb: verb, sheet: sheet) },
+            progress: { progress in
+                DispatchQueue.main.async { MainActor.assumeIsolated { sheet.update(progress) } }
+            },
+            password: { name, wrong in await self.askPassword(name, wrong: wrong, sheet: sheet) })
+    }
+
+    private func run(sheet: ProgressSheet, _ body: @escaping @MainActor () async throws -> TransferResult) async throws -> TransferResult {
+        let task = Task { try await body() }
         sheet.onCancel = { task.cancel() }
         // Quick operations finish without a flashing sheet.
         let presenter = Task { [weak self] in
@@ -124,11 +195,11 @@ final class FileOperationsUI {
         return await PasswordPrompt.ask(for: archiveName, wrongPassword: wrong, in: host)
     }
 
-    private func askError(_ name: String, _ error: any Error, kind: TransferKind, sheet: ProgressSheet) async -> (ErrorResolution, applyToAll: Bool) {
+    private func askError(_ name: String, _ error: any Error, verb: String, sheet: ProgressSheet) async -> (ErrorResolution, applyToAll: Bool) {
         show(sheet)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Couldn't \(kind.verb.lowercased()) “\(name)”"
+        alert.messageText = "Couldn't \(verb.lowercased()) “\(name)”"
         alert.informativeText = error.localizedDescription
         alert.addButton(withTitle: "Skip")
         alert.addButton(withTitle: "Retry")
@@ -161,6 +232,33 @@ final class FileOperationsUI {
         return field
     }
 
+    /// "Copy" → "Copying", "Extract" → "Extracting", "Move" → "Moving".
+    private static func progressive(_ verb: String) -> String {
+        verb.hasSuffix("e") ? String(verb.dropLast()) + "ing" : verb + "ing"
+    }
+
+    private static func row(_ label: String, _ control: NSView) -> NSView {
+        let row = NSStackView(views: [NSTextField(labelWithString: label), control])
+        row.orientation = .horizontal
+        row.spacing = 8
+        return row
+    }
+
+    private static func stack(_ views: [NSView], width: CGFloat) -> NSView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        for view in views where view is NSTextField {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            view.widthAnchor.constraint(equalToConstant: width).isActive = true
+        }
+        stack.frame = NSRect(x: 0, y: 0, width: width, height: stack.fittingSize.height)
+        stack.translatesAutoresizingMaskIntoConstraints = true
+        return stack
+    }
+
     static func describe(_ entries: [ListingEntry]) -> String {
         entries.count == 1 ? "“\(entries[0].item.name)”" : "\(entries.count) items"
     }
@@ -175,6 +273,45 @@ final class FileOperationsUI {
         let what = folder ? "folder" : size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "file"
         guard let modified else { return what }
         return "\(what), modified \(modified.formatted(date: .abbreviated, time: .shortened))"
+    }
+}
+
+/// Swaps the archive extension at the end of the Compress dialog's path when the format changes.
+@MainActor
+private final class FormatSwitcher: NSObject {
+    let field: NSTextField
+    let formats: [any ArchiveFormatWriter]
+    private var current: Int = 0
+
+    init(field: NSTextField, formats: [any ArchiveFormatWriter]) {
+        self.field = field
+        self.formats = formats
+    }
+
+    @objc func formatChanged(_ sender: NSPopUpButton) {
+        let new = max(sender.indexOfSelectedItem, 0)
+        let oldSuffix = "." + formats[current].archiveExtension
+        var text = field.stringValue
+        if text.lowercased().hasSuffix(oldSuffix) { text.removeLast(oldSuffix.count) }
+        field.stringValue = text + "." + formats[new].archiveExtension
+        current = new
+    }
+}
+
+/// Fills the Extract dialog's folder field from the destination menu.
+@MainActor
+private final class FolderChooser: NSObject {
+    let field: NSTextField
+    let paths: [String]
+
+    init(field: NSTextField, paths: [String]) {
+        self.field = field
+        self.paths = paths
+    }
+
+    @objc func choiceChanged(_ sender: NSPopUpButton) {
+        guard paths.indices.contains(sender.indexOfSelectedItem) else { return }
+        field.stringValue = paths[sender.indexOfSelectedItem]
     }
 }
 

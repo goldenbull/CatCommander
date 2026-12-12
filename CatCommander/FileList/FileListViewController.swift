@@ -725,10 +725,19 @@ final class FileListViewController: NSViewController, CommandHandler, NSOutlineV
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         guard currentEntry != nil else { return }
-        for command in Self.contextCommands {
-            let title = command == .copyItemPaths ? "Copy Path" : command.title
+        func add(_ command: Command, title: String? = nil) {
             menu.addItem(MenuBuilder.commandItem(command, title: title, keymap: services.keymap, router: services.router))
+        }
+        for command in Self.contextCommands {
+            add(command, title: command == .copyItemPaths ? "Copy Path" : nil)
             if command == .openWithDefaultApp { menu.addItem(.separator()) }
+        }
+        // Archive commands; the menu validates whether they can run right now.
+        menu.addItem(.separator())
+        add(.compress)
+        let entries = targetEntries
+        if !entries.isEmpty, entries.allSatisfy({ services.registry.isContainer($0.item, in: $0.resource.provider) }) {
+            add(.extractArchive)
         }
     }
 

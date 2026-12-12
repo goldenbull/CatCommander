@@ -28,6 +28,7 @@ public final class ProviderRegistry: @unchecked Sendable {
     public let local: LocalFileSystemProvider
     private let lock = NSLock()
     private var openers: [any ContainerOpener] = []
+    private var writers: [any ArchiveFormatWriter] = []
     private var containerCache: [String: (modified: Date?, provider: any FileSystemProvider)] = [:]
     /// Cache keys, least recently used first.
     private var containerUse: [String] = []
@@ -43,9 +44,18 @@ public final class ProviderRegistry: @unchecked Sendable {
         lock.withLock { openers.append(opener) }
     }
 
+    /// Registers a format for browsing and, when it can write archives, for Compress.
     public func register(_ plugin: any ContainerFormatPlugin) {
         register(ArchiveContainerOpener(plugin))
+        if let writer = plugin as? any ArchiveFormatWriter { register(writer: writer) }
     }
+
+    public func register(writer: any ArchiveFormatWriter) {
+        lock.withLock { writers.append(writer) }
+    }
+
+    /// Formats Compress can create, in registration order.
+    public var archiveWriters: [any ArchiveFormatWriter] { lock.withLock { writers } }
 
     public var homeDirectory: ResourceRef {
         local.ref(FileManager.default.homeDirectoryForCurrentUser)

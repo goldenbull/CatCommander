@@ -65,6 +65,9 @@ public enum DefaultKeymap {
         .cutFilesToClipboard: ["Cmd+X"],
         .pasteFiles: ["Cmd+V"],
         .pasteFilesAsMove: ["Cmd+Opt+V"],
+        // TC: Alt+F5 packs, Alt+F9 unpacks.
+        .compress: ["Opt+F5"],
+        .extractArchive: ["Opt+F9"],
     ]
 
     /// Parsed defaults; a malformed entry here is a programming error.

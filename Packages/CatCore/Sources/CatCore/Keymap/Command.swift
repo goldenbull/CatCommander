@@ -76,6 +76,8 @@ public enum Command: String, CaseIterable, Sendable, Codable {
     case cutFilesToClipboard
     case pasteFiles
     case pasteFilesAsMove
+    case compress
+    case extractArchive
 
     // App
     case openConfigFolder
@@ -144,6 +146,8 @@ public enum Command: String, CaseIterable, Sendable, Codable {
         case .cutFilesToClipboard: "Cut Files"
         case .pasteFiles: "Paste Files"
         case .pasteFilesAsMove: "Move Files Here"
+        case .compress: "Compress…"
+        case .extractArchive: "Extract…"
         case .openConfigFolder: "Open Config Folder"
         case .reloadConfig: "Reload Config"
         case .showShortcuts: "Keyboard Shortcuts"
