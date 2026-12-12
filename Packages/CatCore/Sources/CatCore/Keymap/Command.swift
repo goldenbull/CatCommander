@@ -17,6 +17,7 @@ public enum Command: String, CaseIterable, Sendable, Codable {
     case showInfo
     case focusPathBar
     case showFavorites
+    case showHistory
     case goHome
     case refresh
 
@@ -92,6 +93,7 @@ public enum Command: String, CaseIterable, Sendable, Codable {
         case .showInfo: "Get Info"
         case .focusPathBar: "Go to Path…"
         case .showFavorites: "Favorites…"
+        case .showHistory: "Recent Folders…"
         case .goHome: "Home"
         case .refresh: "Refresh"
         case .toggleMark: "Mark / Unmark"

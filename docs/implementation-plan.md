@@ -78,7 +78,8 @@ Packages/CatCore/              本地 Swift Package（不依赖 AppKit，可以�
 | showFavorites（收藏夹菜单：常用目录、用户添加的目录、添加/删除当前目录；用户目录保存在 `favorites.json`） | `Cmd+D` | ✅ |
 | enterItem（进入包或压缩包内部，TC 的 Ctrl+PgDn） | `Cmd+PageDown` *(新增)* | ✅ |
 | openWithDefaultApp（用默认程序打开） | `Shift+Enter` *(新增)* | ✅ |
-| focusPathBar *(新增)* | `Cmd+L` | ✅ |
+| focusPathBar *(新增)*（编辑当前目录路径） | `Cmd+L` | ✅ |
+| showHistory *(新增)*（路径栏右边的最近目录下拉列表） | `Opt+H` | ✅ |
 | copy / move / rename / createDirectory | `F5` / `F6` / `Shift+F6`,`F2` / `F7` | ✅ |
 | delete（移到废纸篓） | `F8`, `Delete`, `Backspace`, `Cmd+Backspace` | ✅ |
 | deletePermanently（立即删除） | `Shift+F8`, `Shift+Delete`, `Shift+Backspace`, `Cmd+Opt+Backspace` | ✅ |

@@ -42,6 +42,7 @@ struct KeymapTests {
         #expect(keymap.command(for: KeyChord(.f5)) == .copy)
         #expect(keymap.command(for: KeyChord("b", .command)) == .expandCurrentFolder)
         #expect(keymap.command(for: KeyChord(.tab, .control)) == .switchTabInSamePanel)
+        #expect(keymap.command(for: KeyChord("h", .option)) == .showHistory)
     }
 
     @Test func overrideReplacesAllDefaultsOfItsCommand() throws {

@@ -475,7 +475,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
     // MARK: - CommandHandler
 
     private static let panelCommands: Set<Command> = [
-        .newTab, .closeTab, .switchTabInSamePanel, .switchTabInSamePanelBackwards, .focusPathBar, .showFavorites,
+        .newTab, .closeTab, .switchTabInSamePanel, .switchTabInSamePanelBackwards, .focusPathBar, .showFavorites, .showHistory,
         .goHome, .refresh, .goBackInHistory, .goForwardInHistory, .toggleHiddenFiles, .toggleViewMode,
         .sortByName, .sortByExtension, .sortBySize, .sortByDate,
     ]
@@ -514,6 +514,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
         case .switchTabInSamePanelBackwards: cycleTab(by: -1)
         case .focusPathBar: pathBar.beginEditing()
         case .showFavorites: showFavoritesMenu()
+        case .showHistory: pathBar.openHistory()
         case .goHome: Task { await tab.navigate(to: services.registry.homeDirectory) }
         case .refresh: Task { await tab.refresh() }
         case .goBackInHistory: Task { await tab.goBackInHistory() }

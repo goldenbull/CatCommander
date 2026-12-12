@@ -15,6 +15,7 @@ public enum DefaultKeymap {
         .openWithDefaultApp: ["Shift+Enter"],
         .focusPathBar: ["Cmd+L"],
         .showFavorites: ["Cmd+D"],
+        .showHistory: ["Opt+H"],
         .goHome: ["Cmd+Shift+H"],
         .refresh: ["Cmd+R"],
 

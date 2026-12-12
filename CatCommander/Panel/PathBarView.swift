@@ -85,6 +85,9 @@ final class PathBarView: NSView, NSTextFieldDelegate {
     @objc private func browse() { onBrowse?(browseButton) }
     @objc private func showHistory() { onHistory?(historyButton) }
 
+    /// The Recent Folders list under its button, as if it were clicked (Opt+H).
+    func openHistory() { showHistory() }
+
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.cancelOperation(_:)) {
             field.stringValue = displayedAddress

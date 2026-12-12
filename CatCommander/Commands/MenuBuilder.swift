@@ -38,7 +38,7 @@ enum MenuBuilder {
         mainMenu.addItem(submenuItem(builder.commandMenu("Go", [
             [.goBackToParentFolder, .goBackInHistory, .goForwardInHistory],
             [.gotoFirstItem, .gotoLastItem, .pageUp, .pageDown],
-            [.goHome, .focusPathBar, .showFavorites],
+            [.goHome, .focusPathBar, .showFavorites, .showHistory],
         ])))
         mainMenu.addItem(submenuItem(builder.commandMenu("Panels", [
             [.switchPanel, .switchTabInSamePanel, .switchTabInSamePanelBackwards],
