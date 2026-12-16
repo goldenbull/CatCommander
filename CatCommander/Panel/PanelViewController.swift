@@ -281,7 +281,7 @@ final class PanelViewController: NSViewController, CommandHandler, FileListDeleg
 
     private func showHistoryMenu(from anchor: NSView) {
         let menu = NSMenu()
-        for address in activeTab.history.recent {
+        for address in services.recentFolders.addresses {
             let item = NSMenuItem(title: address, action: #selector(historyItemChosen(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = address

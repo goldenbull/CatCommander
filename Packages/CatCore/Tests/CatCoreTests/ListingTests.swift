@@ -134,9 +134,8 @@ struct FileSorterTests {
 }
 
 struct NavigationHistoryTests {
-    @Test func backForwardAndRecent() {
+    @Test func backAndForward() {
         var history = NavigationHistory()
-        history.remember("/a")
         history.visit("/b", from: "/a")
         history.visit("/c", from: "/b")
         #expect(history.goBack(from: "/c") == "/b")
@@ -146,16 +145,28 @@ struct NavigationHistoryTests {
 
         history.visit("/d", from: "/b")
         #expect(history.forward.isEmpty)
-        #expect(history.recent.prefix(2) == ["/d", "/b"])
     }
 
-    @Test func recentIsUniqueAndBounded() {
-        var history = NavigationHistory()
-        for i in 0..<60 { history.remember("/\(i)") }
-        history.remember("/30")
-        #expect(history.recent.count == NavigationHistory.maxRecent)
-        #expect(history.recent.first == "/30")
-        #expect(history.recent.filter { $0 == "/30" }.count == 1)
+    @MainActor @Test func recentFoldersAreUniqueAndBounded() {
+        let recent = RecentFolders()
+        for i in 0..<60 { recent.remember("/\(i)") }
+        recent.remember("/30")
+        #expect(recent.addresses.count == RecentFolders.maxCount)
+        #expect(recent.addresses.first == "/30")
+        #expect(recent.addresses.filter { $0 == "/30" }.count == 1)
+    }
+
+    @MainActor @Test func recentFoldersReportChangesAndCleanASavedList() {
+        let recent = RecentFolders(addresses: ["/a", "/b", "/a"] + (0..<60).map { "/\($0)" })
+        #expect(recent.addresses.prefix(3) == ["/a", "/b", "/0"])
+        #expect(recent.addresses.count == RecentFolders.maxCount)
+        var saved: [[String]] = []
+        recent.onChange = { saved.append($0) }
+        recent.remember("/a")
+        #expect(saved.isEmpty)
+        recent.remember("/b")
+        #expect(saved.count == 1)
+        #expect(saved.last?.prefix(2) == ["/b", "/a"])
     }
 }
 

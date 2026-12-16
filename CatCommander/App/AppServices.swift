@@ -6,6 +6,9 @@ import CatCore
 final class AppServices: TabServices {
     let registry: ProviderRegistry
     let quickAccess: QuickAccessModel
+    /// Recent Folders (Opt+H), one list for every panel and tab, kept between launches.
+    let recentFolders: RecentFolders
+    private static let recentFoldersKey = "RecentFolders"
     /// The user's own folders in the Favorites menu (Cmd+D), saved in favorites.json.
     private(set) var favorites = FavoriteFolders()
     private let favoritesFile = ConfigLocation.resolve().directory.appending(path: "favorites.json")
@@ -22,6 +25,8 @@ final class AppServices: TabServices {
         self.registry = registry
         self.router = router
         self.quickAccess = QuickAccessModel(registry: registry)
+        recentFolders = RecentFolders(addresses: UserDefaults.standard.stringArray(forKey: Self.recentFoldersKey) ?? [])
+        recentFolders.onChange = { UserDefaults.standard.set($0, forKey: Self.recentFoldersKey) }
         do {
             favorites = try FavoriteFolders.load(from: favoritesFile)
         } catch {

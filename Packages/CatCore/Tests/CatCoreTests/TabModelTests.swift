@@ -5,6 +5,7 @@ import Testing
 @MainActor
 private final class StubServices: TabServices {
     let registry = ProviderRegistry()
+    let recentFolders = RecentFolders()
     var notices: [String] = []
     var notify: (String) -> Void { { [weak self] in self?.notices.append($0) } }
 
@@ -37,6 +38,23 @@ struct TabModelTests {
         #expect(tab.canGoForwardInHistory)
         await tab.goForwardInHistory()
         #expect(tab.address == tree.path("b"))
+    }
+
+    @Test func everyTabSharesOneRecentFoldersList() async throws {
+        let tree = try TempTree()
+        try tree.directory("a")
+        try tree.directory("b")
+        let services = StubServices()
+        let left = TabModel(services: services, location: tree.ref())
+        let right = TabModel(services: services, location: tree.ref())
+        await left.navigate(to: tree.ref("a"))
+        await right.navigate(to: tree.ref("b"))
+        #expect(services.recentFolders.addresses == [tree.path("b"), tree.path("a")])
+        // Revisiting a listed folder, from any tab and by Back too, moves it to the top.
+        await left.navigate(to: tree.ref("b"))
+        #expect(services.recentFolders.addresses == [tree.path("b"), tree.path("a")])
+        await left.goBackInHistory()
+        #expect(services.recentFolders.addresses == [tree.path("a"), tree.path("b")])
     }
 
     @Test func anUnreadableFolderLeavesTheTabWhereItWas() async {

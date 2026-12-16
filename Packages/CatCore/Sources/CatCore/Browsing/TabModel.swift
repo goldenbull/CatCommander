@@ -10,6 +10,8 @@ public enum ViewMode: Sendable {
 @MainActor
 public protocol TabServices: AnyObject {
     var registry: ProviderRegistry { get }
+    /// Recent Folders, shared by every tab.
+    var recentFolders: RecentFolders { get }
     /// Shows a non-blocking message.
     var notify: (String) -> Void { get }
     /// Runs `attempt`, asking for a password whenever it reports one is needed or wrong. Nil
@@ -262,12 +264,10 @@ public final class TabModel {
         }
 
         if newListing.kind == .directory, newListing.location?.provider.tracksHistory == true {
-            switch mode {
-            case .visit:
+            if mode == .visit {
                 history.visit(newListing.address, from: previous.kind == .directory ? previous.address : nil)
-            case .none:
-                history.remember(newListing.address)
             }
+            services.recentFolders.remember(newListing.address)
         }
         if newListing.kind == .expanded, viewMode != .list {
             viewMode = .list

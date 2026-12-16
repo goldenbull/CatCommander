@@ -65,7 +65,7 @@ certificate keeps them across builds.
   delete immediately `Shift+F8`, view `F3`, edit `F4`.
 - **Find** (`Opt+F7`): by name (substring or glob) or regular expression, live results; `Enter`
   opens the result's folder in a new tab with the cursor on it.
-- **Navigation**: path bar with history (`Cmd+L` / `Opt+D` to edit, `Opt+H` for recent folders),
+- **Navigation**: path bar with history (`Cmd+L` / `Opt+D` to edit, `Opt+H` for recent folders, one list shared by all panels and tabs and kept between launches),
   a column browser for picking folders, a quick-access bar for common folders and volumes
   (Network opens `/Volumes`), and a favorites menu (`Cmd+D`) saved in `favorites.json`.
 - **Elsewhere**: open a terminal in the current folder (`Cmd+G`), Finder's Get Info window
@@ -131,7 +131,7 @@ cannot be taken reliably and are not bound.
 
 ### Panels and tabs
 
-Each panel has one file list view; a tab is only data (location, history, view mode, sort,
+Each panel has one file list view; a tab is only data (location, back/forward history, view mode, sort,
 cursor, marks, scroll position, expanded tree nodes). Switching tabs reloads the shared view,
 which keeps keyboard focus simple. The same outline view serves list and tree mode.
 
