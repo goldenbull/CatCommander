@@ -125,8 +125,9 @@ dialogs and sheets stay in those windows.
 
 Keys the system takes before the app sees them (Mission Control's `Ctrl+arrows`, media keys on
 `F3`/`F4`) are caught by a second level: a session event tap, active only while CatCommander is
-in front, that swallows bound keys only. It needs the Accessibility permission; without it the
-app keeps working with level 1 and shows a hint in the status bar. `Cmd+Tab` and `Cmd+Space`
+in front, that swallows bound keys only. It needs the Accessibility permission (on macOS 27.3 and
+later, for all applications, not only chosen ones); without it the app keeps working with level 1
+and shows a warning bar at the top of the window. `Cmd+Tab` and `Cmd+Space`
 cannot be taken reliably and are not bound.
 
 ### Panels and tabs

@@ -57,7 +57,7 @@ final class SystemKeyInterceptor {
             return
         }
         guard tap == nil else { return }
-        if AXIsProcessTrusted() {
+        if AccessibilityPermission.isGranted {
             installTap()
         } else {
             state = .needsPermission
@@ -87,10 +87,12 @@ final class SystemKeyInterceptor {
             """
         alert.addButton(withTitle: "Continue")
         alert.addButton(withTitle: "Not Now")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        // kAXTrustedCheckOptionPrompt, spelled out (the imported global isn't concurrency-safe).
-        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
+        alert.addButton(withTitle: "Open System Settings…")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: AccessibilityPermission.request()
+        case .alertThirdButtonReturn: AccessibilityPermission.openSettings()
+        default: break
+        }
     }
 
     // MARK: - Permission polling
@@ -99,7 +101,7 @@ final class SystemKeyInterceptor {
         guard permissionTimer == nil else { return }
         permissionTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, AXIsProcessTrusted() else { return }
+                guard let self, AccessibilityPermission.isGranted else { return }
                 self.stopPolling()
                 self.installTap()
             }
@@ -208,4 +210,45 @@ private func systemKeyTapCallback(proxy: CGEventTapProxy, type: CGEventType, eve
         interceptor.shouldSwallow(typeRawValue: typeRawValue, keyCode: keyCode, chord: chord)
     }
     return swallow ? nil : Unmanaged.passUnretained(event)
+}
+
+/// The Accessibility permission the event tap needs: trust for every app, since the tap sees
+/// keys whichever app is in front.
+///
+/// macOS 27.3 lets the user allow an app to control only chosen apps. There, `AXIsProcessTrusted`
+/// is already true when one app is allowed, and the plain prompt no longer appears; both the check
+/// and the request name the target, all applications
+/// (`kAXTrustedCheckOptionTargetBundleIdentifier` = `kAXTrustedCheckTargetAllApplications`).
+@MainActor
+enum AccessibilityPermission {
+    /// kAXTrustedCheckOptionPrompt, spelled out (the imported global isn't concurrency-safe).
+    private static let promptKey = "AXTrustedCheckOptionPrompt"
+
+    static var isGranted: Bool {
+        if #available(macOS 27.3, *) {
+            return AXIsProcessTrustedWithOptions(options(prompt: false))
+        }
+        return AXIsProcessTrusted()
+    }
+
+    /// Lets macOS ask the user (it adds CatCommander to the list and offers System Settings).
+    static func request() {
+        if #available(macOS 27.3, *) {
+            _ = AXIsProcessTrustedWithOptions(options(prompt: true))
+        } else {
+            _ = AXIsProcessTrustedWithOptions([promptKey: true] as CFDictionary)
+        }
+    }
+
+    @available(macOS 27.3, *)
+    private static func options(prompt: Bool) -> CFDictionary {
+        [kAXTrustedCheckOptionTargetBundleIdentifier as String: kAXTrustedCheckTargetAllApplications,
+         promptKey: prompt] as CFDictionary
+    }
+
+    /// Privacy & Security > Accessibility, for when no prompt shows.
+    static func openSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
+        NSWorkspace.shared.open(url)
+    }
 }
