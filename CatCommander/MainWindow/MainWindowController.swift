@@ -341,18 +341,22 @@ final class MainWindowController: NSWindowController, CommandHandler, PanelHost,
                         }
                     }
                 }
-                for make in transfers {
-                    let transfer = make()
-                    try transfer.validate()
-                    let result = try await fileOperations.run(transfer)
-                    skipped += result.skipped
-                    if select == nil, let first = result.completed.first {
-                        select = ResourceRef(location.provider, VirtualPath.join(location.path, transfer.target.newName ?? first.name))
-                    }
-                    if result.cancelled {
-                        cancelled = true
-                        services.notify("\(kind.verb) cancelled")
-                        break
+                // Coordinated, as Finder pastes: an app still providing a file (Windows App
+                // fetches it from the remote PC) finishes writing it first.
+                try await FileCoordination.access(clipboard.urls, forMoving: kind == .move) { [self] in
+                    for make in transfers {
+                        let transfer = make()
+                        try transfer.validate()
+                        let result = try await fileOperations.run(transfer)
+                        skipped += result.skipped
+                        if select == nil, let first = result.completed.first {
+                            select = ResourceRef(location.provider, VirtualPath.join(location.path, transfer.target.newName ?? first.name))
+                        }
+                        if result.cancelled {
+                            cancelled = true
+                            services.notify("\(kind.verb) cancelled")
+                            break
+                        }
                     }
                 }
                 // A cut is used up once moved; the files are no longer where the clipboard says.
